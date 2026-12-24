@@ -114,8 +114,12 @@ impl BlockBehaviour for FallingBlock {
         // so powder placed directly into water hardens even without a water neighbor.
         if let Some(concrete) = Self::concrete_of(args.block)
             && Self::should_solidify(args.world, args.position)
+            && let Some(formed) = args
+                .player
+                .world()
+                .formed_state(args.position, concrete.default_state.id)
         {
-            return concrete.default_state.id;
+            return formed;
         }
         args.block.default_state.id
     }
@@ -129,9 +133,12 @@ impl BlockBehaviour for FallingBlock {
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
         if let Some(concrete) = Self::concrete_of(args.block)
-            && Self::touches_liquid(args.world, args.position)
+            && Self::touches_liquid(args.world.as_ref(), args.position)
+            && let Some(formed) = args
+                .world
+                .formed_state(args.position, concrete.default_state.id)
         {
-            return concrete.default_state.id;
+            return formed;
         }
 
         Self::get_state_for_neighbor_update_with_delay(&args, Self::DELAY_AFTER_PLACE)

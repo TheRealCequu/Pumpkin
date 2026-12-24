@@ -82,6 +82,7 @@ impl ToFromWasmEvent for VehicleCreateEvent {
     fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
         Self {
             vehicle_id: data.vehicle_id,
+            vehicle: None,
             cancelled: data.cancelled,
         }
     }
@@ -238,6 +239,8 @@ impl ToFromWasmEvent for VehicleMoveEvent {
                 data.from_position.2,
             ),
             to: Vector3::new(data.to_position.0, data.to_position.1, data.to_position.2),
+            from_rotation: (0.0, 0.0),
+            to_rotation: (0.0, 0.0),
             cancelled: data.cancelled,
         }
     }

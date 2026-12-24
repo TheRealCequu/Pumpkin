@@ -1,3 +1,4 @@
+use crate::world::entity_consent::Combuster;
 use std::sync::Arc;
 
 use pumpkin_data::enchantment::LevelBasedValue;
@@ -21,9 +22,12 @@ impl Ignite {
     }
 
     /// Applies the ignite effect to an entity for the given enchantment level.
-    pub fn apply_to_entity(&self, level: i32, entity: &Entity) {
+    pub fn apply_to_entity(&self, level: i32, owner: Option<&Arc<Player>>, entity: &Entity) {
         let seconds = self.duration.calculate(level);
-        entity.set_on_fire_for(seconds);
+        let by = owner.map_or(Combuster::Unknown, |owner| {
+            Combuster::Entity(owner.get_entity())
+        });
+        entity.set_on_fire_by(seconds, by);
     }
 }
 
@@ -32,12 +36,12 @@ impl EnchantmentEntityEffectExt for Ignite {
         &self,
         _world: &Arc<World>,
         enchantment_level: i32,
-        _owner: Option<&Arc<Player>>,
+        owner: Option<&Arc<Player>>,
         entity: Option<&Entity>,
         _position: Vector3<f64>,
     ) {
         if let Some(entity) = entity {
-            self.apply_to_entity(enchantment_level, entity);
+            self.apply_to_entity(enchantment_level, owner, entity);
         }
     }
 }

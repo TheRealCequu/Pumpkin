@@ -109,12 +109,18 @@ impl PressurePlate for WeightedPressurePlateBlock {
         let len = world
             .get_entities_at_box(&aabb)
             .iter()
-            .filter(|e| !e.get_entity().is_spectator() && !e.is_ignoring_block_triggers())
+            .filter(|e| {
+                !e.get_entity().is_spectator()
+                    && !e.is_ignoring_block_triggers()
+                    && world.may_trigger_block(e.as_ref(), pos)
+            })
             .count()
             + world
                 .get_players_at_box(&aabb)
                 .iter()
-                .filter(|p| !p.get_entity().is_spectator())
+                .filter(|p| {
+                    !p.get_entity().is_spectator() && world.may_trigger_block(p.as_ref(), pos)
+                })
                 .count();
         signal_strength(len, weight)
     }

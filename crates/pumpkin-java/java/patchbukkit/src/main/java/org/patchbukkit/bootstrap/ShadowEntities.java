@@ -13,6 +13,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -47,6 +49,14 @@ import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.animal.equine.AbstractHorse;
+import net.minecraft.world.entity.animal.nautilus.AbstractNautilus;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.vehicle.ContainerEntity;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.CraftWorld;
 import org.bukkit.craftbukkit.entity.CraftEntity;
@@ -107,6 +117,8 @@ public final class ShadowEntities {
     private static final VarHandle ABSORPTION = field(LivingEntity.class, "absorptionAmount", float.class);
     private static final VarHandle EFFECTS = field(LivingEntity.class, "activeEffects", Map.class);
     private static final VarHandle NO_ACTION_TIME = field(LivingEntity.class, "noActionTime", int.class);
+    private static final VarHandle FLAGS = staticField(LivingEntity.class, "DATA_LIVING_ENTITY_FLAGS", EntityDataAccessor.class);
+    private static final VarHandle USED_ITEM = field(LivingEntity.class, "useItem", ItemStack.class);
     private static final VarHandle TARGET = field(Mob.class, "target", LivingEntity.class);
     private static final FluidTrackers TRACKERS = new FluidTrackers();
 
@@ -115,6 +127,11 @@ public final class ShadowEntities {
     private static final ThreadLocal<Integer> LOADING = ThreadLocal.withInitial(() -> 0);
     /** What the thread is changing. The innermost is the first. */
     private static final ThreadLocal<Deque<Change>> CHANGES = ThreadLocal.withInitial(ArrayDeque::new);
+
+    /** What plugins got from an entity in this tick and can change without calling it again. */
+    private static final Map<Shadow, Lent> LENT = new LinkedHashMap<>();
+    /** Where entities save them. */
+    private static final List<String> INVENTORIES = List.of("Items", "Inventory");
 
     private static int untilCleanup = CLEANUP_INTERVAL;
 
@@ -125,10 +142,30 @@ public final class ShadowEntities {
         /** Which state of the server the object has. See {@link NativeCall#version()}. */
         volatile long state = -1;
         volatile long data = -1;
-        EntityData loaded;
+        volatile EntityData loaded;
+        /** The threads that are changing it, and how often. Others put no values in meanwhile. */
+        final Map<Thread, Integer> changers = new HashMap<>();
+        /** Goes up with every change of a plugin. What was asked for before it is old. */
+        volatile int edits;
+        /** The server did not find it the last time. On its way to another world it is in none. */
+        boolean missed;
 
         Shadow(Entity entity) {
             this.entity = entity;
+        }
+
+        synchronized void start() {
+            edits++;
+            changers.merge(Thread.currentThread(), 1, Integer::sum);
+        }
+
+        synchronized void stop() {
+            edits++;
+            changers.computeIfPresent(Thread.currentThread(), (thread, times) -> times == 1 ? null : times - 1);
+        }
+
+        synchronized boolean isChangedByOthers() {
+            return changers.size() > (changers.containsKey(Thread.currentThread()) ? 1 : 0);
         }
     }
 
@@ -143,7 +180,46 @@ public final class ShadowEntities {
         }
     }
 
-    private record Snapshot(ChangeEntityRequest state, CompoundTag nbt, Map<String, Attribute> attributes, List<?> synced) {}
+    private record Snapshot(
+        ChangeEntityRequest state, CompoundTag nbt, String problems, Map<String, Attribute> attributes,
+        List<SynchedEntityData.DataValue<?>> synced
+    ) {}
+
+    /** What the plugins have, and copies of what the server knows of it. */
+    private static final class Lent {
+        ItemStack item;
+        ItemStack itemBefore;
+        org.bukkit.inventory.Inventory inventory;
+        List<ItemStack> inventoryBefore;
+
+        void isKnown() {
+            if (item != null) itemBefore = item.copy();
+            if (inventory != null) inventoryBefore = contents();
+        }
+
+        boolean isItemChanged() {
+            return item != null && !ItemStack.matches(item, itemBefore);
+        }
+
+        boolean isInventoryChanged() {
+            if (inventory == null) return false;
+            for (int slot = 0; slot < inventoryBefore.size(); slot++) {
+                if (!ItemStack.matches(CraftItemStack.unwrap(at(slot)), inventoryBefore.get(slot))) return true;
+            }
+            return false;
+        }
+
+        private org.bukkit.inventory.ItemStack at(int slot) {
+            org.bukkit.inventory.ItemStack item = inventory.getItem(slot);
+            return item == null ? org.bukkit.inventory.ItemStack.empty() : item;
+        }
+
+        private List<ItemStack> contents() {
+            List<ItemStack> contents = new ArrayList<>();
+            for (int slot = 0; slot < inventory.getSize(); slot++) contents.add(CraftItemStack.asNMSCopy(at(slot)));
+            return contents;
+        }
+    }
 
     // ---- Finding ----
 
@@ -195,8 +271,23 @@ public final class ShadowEntities {
             if (player == null) throw new IllegalStateException("Java has no player " + uuid);
             return known != null && known.entity == player ? known : put(uuid, player);
         }
-        if (known != null && known.entity.getRemovalReason() == null) return known;
+        if (known != null && isBack(known, state)) return known;
         return create(uuid, state);
+    }
+
+    /** One that was not found may only have been on its way to another world. */
+    private static boolean isBack(Shadow known, EntityState state) {
+        if (known.entity.getRemovalReason() == null) return true;
+        if (!EntityType.getKey(known.entity.getType()).toString().equals(state.getType())) return false;
+        back(known);
+        return true;
+    }
+
+    private static void back(Shadow shadow) {
+        REMOVAL_REASON.set(shadow.entity, null);
+        shadow.entity.valid = true;
+        shadow.entity.inWorld = true;
+        forget(shadow);
     }
 
     private static Shadow put(UUID uuid, Entity entity) {
@@ -209,7 +300,7 @@ public final class ShadowEntities {
 
     private static synchronized Shadow create(UUID uuid, EntityState state) {
         Shadow known = SHADOWS.get(uuid);
-        if (known != null && known.entity.getRemovalReason() == null) return known;
+        if (known != null && isBack(known, state)) return known;
         if (known != null) retire(known.entity);
         Entity entity = loading(() -> {
             EntityType<?> type = BuiltInRegistries.ENTITY_TYPE.getOptional(Identifier.parse(state.getType()))
@@ -247,6 +338,19 @@ public final class ShadowEntities {
 
     /** Instead of giving the entity to Paper's lists. Its events have been called. */
     public static boolean spawn(Entity entity) {
+        if (!(entity instanceof ItemEntity item) || item.getItem().getCount() <= Item.ABSOLUTE_MAX_STACK_SIZE) return add(entity);
+        // More does not fit into a saved stack.
+        ItemStack rest = item.getItem().copy();
+        item.setItem(rest.split(Item.ABSOLUTE_MAX_STACK_SIZE));
+        if (!add(item)) return false;
+        ItemEntity next = new ItemEntity(item.level(), item.getX(), item.getY(), item.getZ(), rest, 0.0, 0.0, 0.0);
+        next.setDeltaMovement(item.getDeltaMovement());
+        next.pickupDelay = item.pickupDelay;
+        ((ServerLevel) item.level()).addFreshEntity(next, item.spawnReason);
+        return true;
+    }
+
+    private static boolean add(Entity entity) {
         UUID uuid = entity.getUUID();
         Shadow known = SHADOWS.get(uuid);
         if (known != null && known.entity.getRemovalReason() == null) return false;
@@ -255,6 +359,9 @@ public final class ShadowEntities {
         List<Entity> passengers = entity.getPassengers();
         Snapshot snapshot = snapshot(entity);
         CompoundTag nbt = snapshot.nbt();
+        if (!snapshot.problems().isEmpty()) {
+            LOGGER.warn("A plugin spawns a {} that can't be saved in full: {}", entity.getType().toShortString(), snapshot.problems());
+        }
         if (entity instanceof LivingEntity living && !living.getActiveEffects().isEmpty()) {
             nbt.store("active_effects", net.minecraft.world.effect.MobEffectInstance.CODEC.listOf(),
                 List.copyOf(living.getActiveEffects()));
@@ -264,7 +371,7 @@ public final class ShadowEntities {
             .setWorld(BridgeUtils.convertUuid(entity.level().getWorld().getUID()))
             .setPosition(vector(entity.position()))
             .setReason(entity.spawnReason == null ? "DEFAULT" : entity.spawnReason.name())
-            .setData(snapshot.state().toBuilder().setNbt(bytes(nbt)).addAllAttributes(snapshot.attributes().values()))
+            .setData(snapshot.state().toBuilder().clearUsingHand().setNbt(bytes(nbt)).addAllAttributes(snapshot.attributes().values()))
             .setVisualOnly(entity instanceof LightningBolt bolt && bolt.isEffect)
             .build());
         if (!spawned.hasEntity()) {
@@ -272,6 +379,7 @@ public final class ShadowEntities {
             return false;
         }
         Shadow shadow = put(uuid, entity);
+        PersistentData.of(entity.getBukkitEntity()).isKnown();
         // The server has the items now.
         Mirrors.attach(entity);
         entity.registerScheduler();
@@ -314,20 +422,61 @@ public final class ShadowEntities {
         boolean known = Bukkit.isPrimaryThread();
         long version = NativeCall.version();
         if (known && (data ? shadow.data : shadow.state) == version) return;
+        returnLent(shadow);
+        int edits = shadow.edits;
         patchbukkit.common.UUID id = BridgeUtils.convertUuid(shadow.entity.getUUID());
-        List<EntityState> found = EntityCalls.findEntities(EntityQuery.newBuilder().setUuid(id).build()).getEntitiesList();
-        if (found.isEmpty()) {
+        EntityState state;
+        EntityData loaded = null;
+        if (data) {
+            loaded = EntityCalls.getEntityData(id);
+            state = loaded.hasState() ? loaded.getState() : null;
+        } else {
+            List<EntityState> found = EntityCalls.findEntities(EntityQuery.newBuilder().setUuid(id).build()).getEntitiesList();
+            state = found.isEmpty() ? null : found.getFirst();
+        }
+        if (state == null) {
             gone(shadow);
             return;
         }
-        apply(shadow, found.getFirst());
-        if (!data) return;
-        // It resets what is in the state, which comes from there again.
-        if (load(shadow, EntityCalls.getEntityData(id))) apply(shadow, found.getFirst());
-        shadow.data = version;
+        synchronized (shadow) {
+            // What the main thread has read in the meantime is newer.
+            if (shadow.edits != edits || isChanging(shadow) || !known && shadow.state == NativeCall.version()) return;
+            apply(shadow, state);
+            if (loaded == null) return;
+            // It resets what is in the state, which comes from there again.
+            if (load(shadow, loaded)) apply(shadow, state);
+            if (known) shadow.data = version;
+        }
     }
 
+    /**
+     * Changes the object and then the server. No other thread puts in values of the server until both
+     * are done. The lock only covers the object, not the calls.
+     */
+    static void edit(CraftEntity entity, Runnable object, Runnable server) {
+        Entity handle = entity.getHandleRaw();
+        Shadow shadow = LOADING.get() > 0 || handle == null ? null : existing(handle);
+        if (shadow == null) {
+            object.run();
+            return;
+        }
+        shadow.start();
+        try {
+            synchronized (shadow) {
+                object.run();
+            }
+            server.run();
+        } finally {
+            shadow.stop();
+        }
+    }
+
+    /** Whether values of the server must not be put in now. */
     private static boolean isChanging(Shadow shadow) {
+        return shadow.isChangedByOthers() || isOwnChange(shadow);
+    }
+
+    private static boolean isOwnChange(Shadow shadow) {
         for (Change change : CHANGES.get()) {
             if (change.shadow == shadow && !change.suspended) return true;
         }
@@ -357,6 +506,8 @@ public final class ShadowEntities {
 
     /** Lets go of entities that are no longer there, and tells the tasks of plugins about it. */
     static void tick() {
+        returnLent();
+        LENT.clear();
         boolean all = --untilCleanup <= 0;
         if (all) untilCleanup = CLEANUP_INTERVAL;
         EntityIds.Builder ids = EntityIds.newBuilder();
@@ -368,9 +519,18 @@ public final class ShadowEntities {
             }
         }
         if (ids.getIdsCount() == 0) return;
-        for (patchbukkit.common.UUID id : EntityCalls.findGoneEntities(ids.build()).getIdsList()) {
-            Shadow shadow = SHADOWS.remove(BridgeUtils.convertUuid(id));
-            if (shadow == null || shadow.entity instanceof ServerPlayer) continue;
+        Set<UUID> gone = new HashSet<>();
+        EntityCalls.findGoneEntities(ids.build()).getIdsList().forEach(id -> gone.add(BridgeUtils.convertUuid(id)));
+        for (patchbukkit.common.UUID id : ids.getIdsList()) {
+            UUID uuid = BridgeUtils.convertUuid(id);
+            Shadow shadow = SHADOWS.get(uuid);
+            if (shadow == null) continue;
+            boolean missed = shadow.missed;
+            shadow.missed = gone.contains(uuid);
+            if (!shadow.missed && !(shadow.entity instanceof ServerPlayer) && shadow.entity.getRemovalReason() != null) back(shadow);
+            if (!missed || !shadow.missed) continue;
+            SHADOWS.remove(uuid);
+            if (shadow.entity instanceof ServerPlayer) continue;
             gone(shadow);
             retire(shadow.entity);
         }
@@ -444,7 +604,7 @@ public final class ShadowEntities {
                 entity.inWorld = true;
             }
         });
-        shadow.state = version;
+        if (Bukkit.isPrimaryThread()) shadow.state = version;
     }
 
     private static void applyRiders(Entity entity, EntityState state) {
@@ -475,6 +635,14 @@ public final class ShadowEntities {
         living.damageCooldownTime = state.getNoDamageTicks();
         NO_ACTION_TIME.set(living, state.getNoActionTicks());
         living.getEntityData().set(LivingEntity.DATA_ARROW_COUNT_ID, state.getArrows());
+        living.yBodyRot = state.getBodyYaw();
+        @SuppressWarnings("unchecked")
+        var flags = (EntityDataAccessor<Byte>) FLAGS.get();
+        // Whether it uses an item, and whether with the off hand.
+        int using = state.getUsingHand() == 0 ? 0 : state.getUsingHand() == 1 ? 1 : 3;
+        living.getEntityData().set(flags, (byte) (living.getEntityData().get(flags) & ~3 | using));
+        USED_ITEM.set(living, using == 0 ? ItemStack.EMPTY : living.getItemInHand(living.getUsedItemHand()));
+        living.useItemRemaining = state.getUsingTicks();
         set(living, STINGERS, state.getStingers());
         if (state.hasKiller()) {
             living.lastHurtByPlayer = EntityReference.of(BridgeUtils.convertUuid(state.getKiller()));
@@ -486,16 +654,20 @@ public final class ShadowEntities {
     }
 
     private static boolean load(Shadow shadow, EntityData data) {
-        if (data.equals(shadow.loaded)) return false;
+        EntityData old = shadow.loaded;
+        if (isChanging(shadow) || old != null && old.getNbt().equals(data.getNbt())
+            && old.getAttributesList().equals(data.getAttributesList())) return false;
         Entity entity = shadow.entity;
         loading(() -> {
-            // ShadowPlayers brings that of a player.
-            if (!(entity instanceof ServerPlayer)) entity.getBukkitEntity().getPersistentDataContainer().getRaw().clear();
             CompoundTag tag = tag(data.getNbt());
+            // ShadowPlayers brings that of a player.
+            PersistentData container = entity instanceof ServerPlayer ? null : PersistentData.of(entity.getBukkitEntity());
+            if (container != null) container.keepOnly(tag.getCompoundOrEmpty("BukkitValues").keySet());
             // What hangs on a block compares both.
             tag.store("Pos", Vec3.CODEC, entity.position());
             // Paper fires events for some setters, but not while a world is generated.
             boolean generation = entity.generation;
+            SimpleContainer inventory = container(entity);
             boolean valid = entity.valid;
             entity.valid = false;
             entity.generation = true;
@@ -512,12 +684,47 @@ public final class ShadowEntities {
                 entity.generation = generation;
                 entity.valid = valid;
             }
+            if (container != null) container.isKnown();
+            keepGiven(shadow, inventory);
             if (problems.hasAnyProblems()) {
                 LOGGER.debug("Paper does not read all of {}: {}", entity.getType(), problems.getReport());
             }
         });
         shadow.loaded = data;
         return true;
+    }
+
+    /** The one that is made anew when the entity is loaded. */
+    private static SimpleContainer container(Entity entity) {
+        return switch (entity) {
+            case AbstractHorse horse -> horse.inventory;
+            case AbstractNautilus nautilus -> nautilus.inventory;
+            default -> null;
+        };
+    }
+
+    /** Plugins go on with the item and the inventory that they got before the entity was loaded again. */
+    private static void keepGiven(Shadow shadow, SimpleContainer before) {
+        Entity entity = shadow.entity;
+        SimpleContainer now = container(entity);
+        if (before != now && before.getContainerSize() == now.getContainerSize()) {
+            for (int slot = 0; slot < now.getContainerSize(); slot++) before.setItem(slot, now.getItem(slot));
+            if (entity instanceof AbstractHorse horse) horse.inventory = before;
+            if (entity instanceof AbstractNautilus nautilus) nautilus.inventory = before;
+        }
+        if (!Bukkit.isPrimaryThread()) return;
+        Lent lent = LENT.get(shadow);
+        if (lent == null) return;
+        if (lent.item != null && entity instanceof ItemEntity item) {
+            ItemStack stack = item.getItem();
+            if (ItemStack.isSameItemSameComponents(stack, lent.item)) {
+                lent.item.setCount(stack.getCount());
+                item.setItem(lent.item);
+            } else {
+                lent.item = null;
+            }
+        }
+        lent.isKnown();
     }
 
     /** The part of Entity.load that is not about items, abilities and the game mode. */
@@ -595,19 +802,27 @@ public final class ShadowEntities {
     static Change begin(Entity entity) {
         if (LOADING.get() > 0) return null;
         Shadow shadow = existing(entity);
-        if (shadow == null || isChanging(shadow)) return null;
-        refresh(shadow, true);
+        if (shadow == null || isOwnChange(shadow)) return null;
+        refresh(entity, true);
         if (entity.getRemovalReason() != null) return null;
         Change change = new Change(shadow);
-        change.before = snapshot(entity);
+        returnLent(shadow);
+        shadow.start();
+        try {
+            change.before = snapshot(entity);
+        } catch (RuntimeException e) {
+            shadow.stop();
+            throw e;
+        }
         CHANGES.get().push(change);
         return change;
     }
 
     static void end(Change change) {
-        CHANGES.get().remove(change);
         try {
             push(change);
+            CHANGES.get().remove(change);
+            change.shadow.stop();
         } catch (RuntimeException e) {
             discard(change);
             throw e;
@@ -617,9 +832,91 @@ public final class ShadowEntities {
     /** For a method that failed: what it did half must not stay in the object. */
     static void discard(Change change) {
         CHANGES.get().remove(change);
-        change.shadow.state = -1;
-        change.shadow.data = -1;
-        change.shadow.loaded = null;
+        change.shadow.stop();
+        forget(change.shadow);
+    }
+
+    /** It gets all values from the server again. */
+    private static void forget(Shadow shadow) {
+        shadow.state = -1;
+        shadow.data = -1;
+        shadow.loaded = null;
+    }
+
+    /**
+     * Remembers something that a plugin got and can change without another call: an item or a whole
+     * inventory. It counts until the end of the tick.
+     */
+    static void lend(Entity entity, Object given) {
+        if (LOADING.get() > 0 || !Bukkit.isPrimaryThread()) return;
+        Shadow shadow = existing(entity);
+        // A player's items have calls of their own.
+        if (shadow == null || entity instanceof ServerPlayer || entity.getRemovalReason() != null) return;
+        if (given instanceof org.bukkit.inventory.ItemStack item) {
+            ItemStack stack = CraftItemStack.unwrap(item);
+            Lent lent = LENT.computeIfAbsent(shadow, key -> new Lent());
+            if (stack.isEmpty() || stack == lent.item) return;
+            lent.item = stack;
+            lent.itemBefore = stack.copy();
+        } else if (given instanceof org.bukkit.inventory.Inventory inventory && !(entity instanceof ContainerEntity)) {
+            // Mirrors has those of the vehicles and all equipment.
+            Lent lent = LENT.computeIfAbsent(shadow, key -> new Lent());
+            if (lent.inventory != null) return;
+            lent.inventory = inventory;
+            lent.inventoryBefore = lent.contents();
+        }
+    }
+
+    /** Tells the server what plugins changed in what they got. */
+    public static void returnLent() {
+        if (LENT.isEmpty()) return;
+        if (Bukkit.isPrimaryThread()) List.copyOf(LENT.keySet()).forEach(ShadowEntities::returnLent);
+    }
+
+    private static void returnLent(Shadow shadow) {
+        if (LOADING.get() > 0 || !Bukkit.isPrimaryThread() || isOwnChange(shadow)) return;
+        Lent lent = LENT.get(shadow);
+        if (lent == null) return;
+        if (shadow.entity.getRemovalReason() != null) {
+            // The plugin may do with it what it wants.
+            LENT.remove(shadow);
+            return;
+        }
+        List<String> keys = new ArrayList<>();
+        if (lent.isItemChanged()) keys.add("Item");
+        if (lent.isInventoryChanged()) {
+            keys.addAll(INVENTORIES);
+        }
+        if (keys.isEmpty()) return;
+        lent.isKnown();
+        try {
+            ChangeEntityRequest items = items(shadow.entity, keys);
+            forget(shadow);
+            EntityCalls.changeEntity(items);
+        } catch (RuntimeException e) {
+            LENT.remove(shadow);
+            forget(shadow);
+            EntityQuery query = EntityQuery.newBuilder().setUuid(BridgeUtils.convertUuid(shadow.entity.getUUID())).build();
+            if (EntityCalls.findEntities(query).getEntitiesCount() == 0) return;
+            LOGGER.error("What a plugin did with the items of a {} is lost", shadow.entity.getType().toShortString(), e);
+        }
+    }
+
+    private static ChangeEntityRequest items(Entity entity, List<String> keys) {
+        ProblemReporter.Collector problems = new ProblemReporter.Collector();
+        CompoundTag now = loading(() -> save(entity, problems));
+        if (problems.hasAnyProblems()) throw new IllegalArgumentException(problems.getReport());
+        ChangeEntityRequest.Builder request = request(entity);
+        CompoundTag items = new CompoundTag();
+        for (String key : keys) {
+            if (now.contains(key)) {
+                items.put(key, now.get(key));
+            } else {
+                request.addRemovedNbt(key);
+            }
+        }
+        if (!items.isEmpty()) request.setNbt(bytes(items));
+        return request.build();
     }
 
     /**
@@ -627,6 +924,7 @@ public final class ShadowEntities {
      * the methods around it go on with what it left behind.
      */
     static <T> T direct(Entity entity, Supplier<T> call) {
+        returnLent();
         List<Change> open = new ArrayList<>();
         for (Change change : CHANGES.get()) {
             if (change.suspended) continue;
@@ -651,9 +949,7 @@ public final class ShadowEntities {
         Snapshot after = loading(() -> snapshot(shadow.entity));
         ChangeEntityRequest request = difference(change.before, after, shadow.entity);
         if (request == null) return;
-        shadow.loaded = null;
-        shadow.state = -1;
-        shadow.data = -1;
+        forget(shadow);
         EntityCalls.changeEntity(request);
     }
 
@@ -669,21 +965,28 @@ public final class ShadowEntities {
         EntityCalls.changeEntity(request(living).addAttributes(attribute(instance, name)).build());
     }
 
-    static void pushPersistentData(CraftEntity entity) {
+    /** @return whether the server has it now */
+    static boolean pushPersistentData(CraftEntity entity, CompoundTag changed, List<String> removed) {
         Entity handle = entity.getHandleRaw();
-        if (LOADING.get() > 0 || handle == null) return;
+        if (LOADING.get() > 0 || handle == null) return false;
         Shadow shadow = existing(handle);
-        if (shadow == null || isChanging(shadow)) return;
-        CompoundTag values = entity.getPersistentDataContainer().toTagCompound();
-        ChangeEntityRequest.Builder request = request(handle);
-        if (values.isEmpty()) {
-            request.addRemovedNbt("BukkitValues");
-        } else {
-            CompoundTag tag = new CompoundTag();
-            tag.put("BukkitValues", values);
-            request.setNbt(bytes(tag));
+        if (shadow == null || isOwnChange(shadow) || !isThere(handle)) return false;
+        ChangeEntityRequest.Builder request = request(handle).addAllRemovedPersistentData(removed);
+        if (!changed.isEmpty()) request.setPersistentData(bytes(changed));
+        try {
+            EntityCalls.changeEntity(request.build());
+        } catch (RuntimeException e) {
+            forget(shadow);
+            throw e;
         }
-        EntityCalls.changeEntity(request.build());
+        return true;
+    }
+
+    /** Whether the server still has it. One that is gone is only an object. */
+    static boolean isThere(Entity entity) {
+        if (LOADING.get() > 0 || !isShadow(entity)) return false;
+        refresh(entity, false);
+        return entity.getRemovalReason() == null;
     }
 
     private static ChangeEntityRequest.Builder request(Entity entity) {
@@ -698,7 +1001,8 @@ public final class ShadowEntities {
             .setPose(entity.getPose().ordinal())
             .setSneaking(entity.isShiftKeyDown())
             .setSwimming(entity.isSwimming())
-            .setInvisible(entity.isInvisible());
+            .setInvisible(entity.isInvisible())
+            .setTicksLived(entity.totalEntityAge);
         Map<String, Attribute> attributes = new HashMap<>();
         if (entity instanceof LivingEntity living) {
             state.setHealth(living.getHealth())
@@ -707,7 +1011,8 @@ public final class ShadowEntities {
                 .setNoDamageTicks(living.damageCooldownTime)
                 .setNoActionTicks(living.getNoActionTime())
                 .setArrows(living.getArrowCount())
-                .setStingers(living.getStingerCount());
+                .setStingers(living.getStingerCount())
+                .setUsingHand(living.isUsingItem() ? 1 + living.getUsedItemHand().ordinal() : 0);
             for (Holder.Reference<net.minecraft.world.entity.ai.attributes.Attribute> holder :
                 BuiltInRegistries.ATTRIBUTE.listElements().toList()) {
                 if (!living.getAttributes().hasAttribute(holder)) continue;
@@ -720,11 +1025,13 @@ public final class ShadowEntities {
             state.setTarget(target == null
                 ? patchbukkit.common.UUID.getDefaultInstance() : BridgeUtils.convertUuid(target.getUUID()));
         }
-        return new Snapshot(state.build(), save(entity), attributes, entity.getEntityData().packAll());
+        ProblemReporter.Collector problems = new ProblemReporter.Collector();
+        CompoundTag nbt = save(entity, problems);
+        return new Snapshot(state.build(), nbt, problems.getReport(), attributes, entity.getEntityData().packAll());
     }
 
-    private static CompoundTag save(Entity entity) {
-        TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, entity.registryAccess());
+    private static CompoundTag save(Entity entity, ProblemReporter problems) {
+        TagValueOutput output = TagValueOutput.createWithContext(problems, entity.registryAccess());
         Mirrors.withoutItems(entity, () -> entity.saveWithoutId(output, true, true, true));
         CompoundTag tag = output.buildResult();
         for (String key : List.copyOf(tag.keySet())) {
@@ -738,6 +1045,9 @@ public final class ShadowEntities {
 
     /** @return {@code null} if nothing changed */
     private static ChangeEntityRequest difference(Snapshot before, Snapshot after, Entity entity) {
+        if (!after.problems().equals(before.problems())) {
+            throw new IllegalArgumentException("This can't be saved with the entity: " + after.problems());
+        }
         ChangeEntityRequest.Builder request = request(entity);
         for (var field : after.state().getAllFields().entrySet()) {
             if (field.getKey().getName().equals("uuid")) continue;
@@ -758,10 +1068,23 @@ public final class ShadowEntities {
         });
         if (request.build().equals(request(entity).build())) {
             // Only the client would have seen it, and the client gets nothing from here.
-            if (!before.synced().equals(after.synced())) throw notSupported("This change of a " + entity.getType().toShortString());
+            if (!isSame(before.synced(), after.synced())) throw notSupported("This change of a " + entity.getType().toShortString());
             return null;
         }
         return request.build();
+    }
+
+    private static boolean isSame(List<SynchedEntityData.DataValue<?>> before, List<SynchedEntityData.DataValue<?>> after) {
+        if (before == null || after == null || before.size() != after.size()) return before == after;
+        for (int i = 0; i < before.size(); i++) {
+            Object old = before.get(i).value();
+            Object now = after.get(i).value();
+            // Every copy of an item is another one.
+            boolean same = old instanceof ItemStack stack && now instanceof ItemStack other
+                ? ItemStack.matches(stack, other) : old.equals(now);
+            if (before.get(i).id() != after.get(i).id() || !same) return false;
+        }
+        return true;
     }
 
     static UnsupportedOperationException notSupported(String what) {

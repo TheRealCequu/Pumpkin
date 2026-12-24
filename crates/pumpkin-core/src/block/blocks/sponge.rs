@@ -70,16 +70,22 @@ impl SpongeBlock {
                 crate::plugin::api::events::block::sponge_absorb::SpongeAbsorbEvent::new(
                     world.clone(),
                     *position,
+                    water_blocks,
                 );
             if let Some(server) = world.server.upgrade() {
                 event = server.plugin_manager.fire_blocking(&server, event);
             }
-            if event.cancelled {
+            if event.cancelled
+                || event.blocks.is_empty()
+                || world.get_block(position) != &Block::SPONGE
+            {
                 return false;
             }
 
-            for water_pos in &water_blocks {
-                world.set_block_state(water_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+            for water_pos in &event.blocks {
+                if world.get_block(water_pos) == &Block::WATER {
+                    world.set_block_state(water_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
+                }
             }
             world.set_block_state(
                 position,

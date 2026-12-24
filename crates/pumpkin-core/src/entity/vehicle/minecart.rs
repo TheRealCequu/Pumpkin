@@ -31,12 +31,14 @@ use rand::RngExt;
 use uuid::Uuid;
 
 use crate::entity::projectile::abstract_arrow::is_abstract_arrow;
-use crate::entity::vehicle::vehicle::{VehicleEntity, creative_attacker};
+use crate::entity::vehicle::vehicle::VehicleEntity;
+use crate::entity::vehicle::vehicle::VehicleHurt;
 use crate::entity::velocity_transfer::{self, CartClass, ExchangeRule, Motion};
 use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
 use crate::server::Server;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent::Hit;
 use behavior::MinecartBehavior;
 use chest::ChestMinecart;
 use command_block::CommandBlockMinecart;
@@ -439,12 +441,7 @@ impl AbstractMinecart {
     }
 
     /// Vanilla `VehicleEntity.destroy(level, source)` and the `MinecartTNT` override.
-    fn destroy(
-        &self,
-        damage_type: &DamageType,
-        source: Option<&dyn EntityBase>,
-        cause: Option<&dyn EntityBase>,
-    ) {
+    fn destroy(&self, damage_type: &DamageType, source: Option<&dyn EntityBase>) {
         let entity = &self.vehicle.entity;
         if let MinecartKind::Tnt(minecart) = &self.kind
             && (tnt::damage_source_ignites_tnt(damage_type, source)
@@ -459,12 +456,6 @@ impl AbstractMinecart {
         }
 
         // `destroy(level, dropItem)`
-        if !self
-            .vehicle
-            .destroy_event_allows(*damage_type, source, cause)
-        {
-            return;
-        }
         self.vehicle.kill();
         let world = entity.world.load();
         if world.level_info.load().game_rules.entity_drops {
@@ -591,6 +582,7 @@ impl EntityBase for AbstractMinecart {
         }
         entity.update_last_pos();
         let last_yaw = entity.yaw.load();
+        let from = self.vehicle.location();
 
         self.vehicle.tick();
         entity.check_out_of_world(caller);
@@ -602,6 +594,7 @@ impl EntityBase for AbstractMinecart {
             MinecartBehavior::Old => self.tick_old(caller, last_yaw),
             MinecartBehavior::New(behavior) => self.tick_new(caller, behavior),
         }
+        self.vehicle.tell_move(from);
         // Lava's ignite, hurt and fall distance halving run in `update_fluid_state`.
         entity.update_fluid_state(caller);
         entity.first_tick.store(false, Ordering::Relaxed);
@@ -731,7 +724,7 @@ impl EntityBase for AbstractMinecart {
         _caller: &dyn EntityBase,
         amount: f32,
         damage_type: DamageType,
-        _position: Option<Vector3<f64>>,
+        position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
@@ -739,11 +732,15 @@ impl EntityBase for AbstractMinecart {
         if !entity.is_alive() {
             return true;
         }
+        let hit = Hit {
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        };
         // Plugins cancel the hit before a TNT cart can prime or explode.
-        let Some(amount) = self
-            .vehicle
-            .fire_damage_event(amount, damage_type, source, cause)
-        else {
+        let Some(amount) = self.vehicle.allowed_damage(&hit) else {
             return false;
         };
         // Vanilla `MinecartTNT.hurtServer`: a burning arrow sets the cart off even before the
@@ -773,15 +770,11 @@ impl EntityBase for AbstractMinecart {
         // `MinecartTNT.shouldSourceDestroy`
         let should_source_destroy = matches!(self.kind, MinecartKind::Tnt(_))
             && tnt::damage_source_ignites_tnt(&damage_type, source);
-        if self.vehicle.hurt(amount, cause, should_source_destroy) {
-            self.destroy(&damage_type, source, cause);
-        } else if creative_attacker(cause)
-            && self
-                .vehicle
-                .destroy_event_allows(damage_type, source, cause)
-        {
+        match self.vehicle.hurt(amount, &hit, should_source_destroy) {
+            VehicleHurt::Shaken => {}
+            VehicleHurt::Destroyed => self.destroy(&damage_type, source),
             // A creative player's projectile discards the cart too (MC-21098).
-            self.discard();
+            VehicleHurt::Discarded => self.discard(),
         }
         true
     }

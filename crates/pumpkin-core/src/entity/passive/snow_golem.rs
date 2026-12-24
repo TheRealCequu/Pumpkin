@@ -150,7 +150,11 @@ impl SnowGolemEntity {
 }
 
 impl Shearable for SnowGolemEntity {
-    fn shear(&self, sound_category: SoundCategory, tool: &ItemStack) -> bool {
+    fn shearing_drops(&self, tool: &ItemStack) -> Vec<ItemStack> {
+        shearing_loot(self, SHEAR_SNOW_GOLEM_LOOT_TABLE, tool)
+    }
+
+    fn shear(&self, sound_category: SoundCategory, drops: Vec<ItemStack>) -> bool {
         if !self.has_pumpkin.swap(false, Ordering::Relaxed) {
             return false;
         }
@@ -161,7 +165,7 @@ impl Shearable for SnowGolemEntity {
         world.play_sound(Sound::EntitySnowGolemShear, sound_category, &pos);
         self.set_has_pumpkin(false);
 
-        for stack in shearing_loot(self, SHEAR_SNOW_GOLEM_LOOT_TABLE, tool) {
+        for stack in drops {
             entity.spawn_at_location_with_offset(
                 stack,
                 Vector3::new(0.0, entity.get_eye_height(), 0.0),

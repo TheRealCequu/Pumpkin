@@ -1,6 +1,7 @@
 package org.patchbukkit.events;
 
 import io.papermc.paper.event.player.PlayerOpenSignEvent;
+import com.google.protobuf.ByteString;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -8,9 +9,12 @@ import net.kyori.adventure.text.Component;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import org.bukkit.ExplosionResult;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -25,10 +29,13 @@ import org.bukkit.craftbukkit.block.CraftBlockState;
 import org.bukkit.craftbukkit.block.CraftBlockStates;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.Item;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockBurnEvent;
 import org.bukkit.event.block.BlockDamageEvent;
+import org.bukkit.event.block.BlockDispenseArmorEvent;
 import org.bukkit.event.block.BlockDispenseEvent;
+import org.bukkit.event.block.BlockDropItemEvent;
 import org.bukkit.event.block.BlockExpEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
 import org.bukkit.event.block.BlockFertilizeEvent;
@@ -42,6 +49,7 @@ import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.block.BlockRedstoneEvent;
 import org.bukkit.event.block.BlockSpreadEvent;
 import org.bukkit.event.block.CauldronLevelChangeEvent;
 import org.bukkit.event.block.CauldronLevelChangeEvent.ChangeReason;
@@ -55,6 +63,7 @@ import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
 import org.patchbukkit.bootstrap.ShadowEntities;
+import org.patchbukkit.world.ShadowBlockEntities;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import patchbukkit.common.Vec3;
@@ -74,6 +83,9 @@ final class BlockEvents {
                 block(event.getBlockBurn().getBlock()), block(event.getBlockBurn().getIgniting())));
             case BLOCK_DAMAGE -> damage(event.getBlockDamage());
             case BLOCK_DISPENSE -> dispense(event.getBlockDispense());
+            case BLOCK_DISPENSE_ARMOR -> dispenseArmor(event.getBlockDispenseArmor());
+            case BLOCK_DROP_ITEM -> dropItems(event.getBlockDropItem());
+            case BLOCK_REDSTONE -> redstone(event.getBlockRedstone());
             case BLOCK_EXP -> experience(event.getBlockExp());
             case BLOCK_EXPLODE -> blockExplode(event.getBlockExplode());
             case BLOCK_FADE -> fade(event.getBlockFade());
@@ -147,9 +159,61 @@ final class BlockEvents {
         return new Fired(event, answer -> answer.setBlockDamage(data.toBuilder().setInstaBreak(event.getInstaBreak())));
     }
 
+    private static Fired dropItems(patchbukkit.events.BlockDropItemEvent data) {
+        Block block = block(data.getBlock());
+        ServerLevel level = ((CraftWorld) block.getWorld()).getHandle();
+        List<Item> drops = new ArrayList<>(data.getItemsCount());
+        for (int i = 0; i < data.getItemsCount(); i++) {
+            // Another plugin of the server may have added items without a place.
+            Vec3 at = i < data.getPositionsCount() ? data.getPositions(i) : Vec3.newBuilder()
+                .setX(block.getX() + 0.5).setY(block.getY() + 0.5).setZ(block.getZ() + 0.5).build();
+            ItemEntity drop = new ItemEntity(level, at.getX(), at.getY(), at.getZ(), Convert.item(data.getItems(i)));
+            drop.setDefaultPickUpDelay();
+            drops.add((Item) drop.getBukkitEntity());
+        }
+        List<Item> changed = new ArrayList<>(drops);
+        BlockDropItemEvent event = new BlockDropItemEvent(
+            block, state(block, data.getBrokenState(), data.getBrokenEntity()), Convert.player(data.getPlayerUuid()), changed);
+        return new Fired(event, answer -> {
+            // A plugin may have put items in that lie there already.
+            List<Item> added = changed.stream().filter(item -> !drops.contains(item)).toList();
+            if (event.isCancelled()) {
+                added.stream().filter(Item::isValid).forEach(Item::remove);
+                return;
+            }
+            patchbukkit.events.BlockDropItemEvent.Builder left = data.toBuilder().clearItems();
+            for (Item drop : drops) {
+                left.addItems(Convert.item(changed.contains(drop) && !drop.isDead()
+                    ? CraftItemStack.asNMSCopy(drop.getItemStack()) : net.minecraft.world.item.ItemStack.EMPTY));
+            }
+            for (Item item : added) {
+                if (!item.isValid() && !item.isDead()) left.addItems(Convert.item(CraftItemStack.asNMSCopy(item.getItemStack())));
+            }
+            answer.setBlockDropItem(left);
+        });
+    }
+
+    private static Fired redstone(patchbukkit.events.BlockRedstoneEvent data) {
+        BlockRedstoneEvent event = new BlockRedstoneEvent(block(data.getBlock()), data.getOldCurrent(), data.getNewCurrent());
+        return new Fired(event, answer -> answer.setBlockRedstone(data.toBuilder().setNewCurrent(event.getNewCurrent())));
+    }
+
     private static Fired experience(patchbukkit.events.BlockExpEvent data) {
         BlockExpEvent event = new BlockExpEvent(block(data.getBlock()), data.getExp());
         return new Fired(event, answer -> answer.setBlockExp(data.toBuilder().setExp(event.getExpToDrop())));
+    }
+
+    private static Fired dispenseArmor(patchbukkit.events.BlockDispenseArmorEvent data) {
+        BlockDispenseArmorEvent event = new BlockDispenseArmorEvent(
+            block(data.getBlock()), item(data.getItem()), (org.bukkit.entity.LivingEntity) entity(data.getTarget()));
+        ItemStack before = event.getItem();
+        return new Fired(event, answer -> {
+            patchbukkit.events.BlockDispenseArmorEvent.Builder changed = data.toBuilder();
+            if (!event.getItem().equals(before)) {
+                changed.setItem(Convert.item(CraftItemStack.asNMSCopy(event.getItem())));
+            }
+            answer.setBlockDispenseArmor(changed);
+        });
     }
 
     private static Fired dispense(patchbukkit.events.BlockDispenseEvent data) {
@@ -199,7 +263,7 @@ final class BlockEvents {
     private static Fired entityExplode(patchbukkit.events.EntityExplodeEvent data) {
         Vec3 position = data.getPosition();
         EntityExplodeEvent event = new EntityExplodeEvent(
-            entity(EntityAt.newBuilder()
+            data.hasEntity() ? entity(data.getEntity()) : entity(EntityAt.newBuilder()
             .setId(data.getEntityId())
             .setUuid(data.getEntityUuid())
             .setType(data.getEntityType())
@@ -349,7 +413,7 @@ final class BlockEvents {
         });
     }
 
-    private static Block block(BlockAt at) {
+    static Block block(BlockAt at) {
         return Convert.world(at.getWorld()).getBlockAt(at.getX(), at.getY(), at.getZ());
     }
 
@@ -369,28 +433,37 @@ final class BlockEvents {
     }
 
     /** The state that {@code id} stands for, at this block. The block itself can be another one. */
-    private static BlockState state(Block block, int id) {
-        return CraftBlockStates.getBlockState(
-            (CraftWorld) block.getWorld(),
-            new BlockPos(block.getX(), block.getY(), block.getZ()),
-            net.minecraft.world.level.block.Block.stateById(id),
-            null
-        );
+    static BlockState state(Block block, int id) {
+        return state(block, id, ByteString.EMPTY);
     }
 
-    private static int id(BlockState state) {
+    private static BlockState state(Block block, int id, ByteString saved) {
+        CraftWorld world = (CraftWorld) block.getWorld();
+        BlockPos pos = new BlockPos(block.getX(), block.getY(), block.getZ());
+        var state = net.minecraft.world.level.block.Block.stateById(id);
+        BlockEntity entity = null;
+        if (state.getBlock() instanceof EntityBlock kind) {
+            if (!saved.isEmpty()) {
+                entity = BlockEntity.loadStatic(pos, state, ShadowBlockEntities.read(saved), world.getHandle().registryAccess());
+            }
+            if (entity == null) entity = kind.newBlockEntity(pos, state);
+        }
+        return CraftBlockStates.getBlockState(world, pos, state, entity);
+    }
+
+    static int id(BlockState state) {
         return net.minecraft.world.level.block.Block.getId(((CraftBlockState) state).getHandle());
     }
 
-    private static BlockFace face(int side) {
+    static BlockFace face(int side) {
         return CraftBlock.notchToBlockFace(Direction.from3DDataValue(side));
     }
 
-    private static EquipmentSlot hand(boolean offHand) {
+    static EquipmentSlot hand(boolean offHand) {
         return offHand ? EquipmentSlot.OFF_HAND : EquipmentSlot.HAND;
     }
 
-    private static ItemStack item(patchbukkit.itemstack.ItemStack item) {
+    static ItemStack item(patchbukkit.itemstack.ItemStack item) {
         return CraftItemStack.asBukkitMirror(Convert.item(item));
     }
 
@@ -400,12 +473,18 @@ final class BlockEvents {
         return material;
     }
 
+    static Entity entity(patchbukkit.entity.EntityState state) {
+        return ShadowEntities.of(state).getBukkitEntity();
+    }
+
     /** The entity, or one that is like it: it may be gone already, or not in Java's world yet. */
     private static Entity entity(EntityAt data) {
         if (data.getType().equals("player")) return Convert.player(data.getUuid());
         Entity known = ShadowEntities.named(data.getId());
         if (known != null) return known;
         ServerLevel level = ((CraftWorld) Convert.world(data.getWorldUuid())).getHandle();
+        net.minecraft.world.entity.Entity mirrored = level.getEntity(data.getId());
+        if (mirrored != null) return mirrored.getBukkitEntity();
         net.minecraft.world.entity.Entity entity = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(data.getType()))
             .create(level, EntitySpawnReason.LOAD);
         if (entity == null) throw new IllegalStateException("Java can't create a " + data.getType());

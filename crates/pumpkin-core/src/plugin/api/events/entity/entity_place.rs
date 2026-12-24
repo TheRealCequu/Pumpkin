@@ -1,26 +1,23 @@
+use crate::entity::{EntityBase, player::Player};
+use pumpkin_data::BlockDirection;
 use pumpkin_macros::{Event, cancellable};
-use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::{Hand, math::position::BlockPos};
+use std::sync::Arc;
 
-/// An event that occurs when an entity places a block.
+/// An event that occurs before a player places an entity: a boat, a minecart, an armor stand, an
+/// end crystal or a cushion.
 #[cancellable]
 #[derive(Event, Clone)]
 pub struct EntityPlaceEvent {
     /// The ID of the entity.
     pub entity_id: i32,
-    /// Position of the placed block.
+    /// The block that the player clicked.
     pub block_pos: BlockPos,
-    /// The placed block state identifier.
+    /// The name of that block.
     pub block_name: String,
-}
-
-impl EntityPlaceEvent {
-    #[must_use]
-    pub const fn new(entity_id: i32, block_pos: BlockPos, block_name: String) -> Self {
-        Self {
-            entity_id,
-            block_pos,
-            block_name,
-            cancelled: false,
-        }
-    }
+    /// The entity, which is not in the world yet.
+    pub entity: Option<Arc<dyn EntityBase>>,
+    pub player: Option<Arc<Player>>,
+    pub block_face: BlockDirection,
+    pub hand: Hand,
 }

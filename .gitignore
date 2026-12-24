@@ -167,3 +167,4 @@ patchbukkit/
 minecraft-sources*/
 gametestserver/
 report.xml
+__pycache__/

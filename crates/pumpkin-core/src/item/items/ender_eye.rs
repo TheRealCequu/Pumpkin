@@ -62,6 +62,9 @@ impl ItemBehaviour for EnderEyeItem {
         props.eye = true;
         let new_state_id = props.to_state_id(block);
 
+        if !world.entity_may_change_block(player.get_entity(), &location, new_state_id) {
+            return BlockActionResult::Fail;
+        }
         crate::block::push_entities_up(
             &world,
             state_id.to_state(),

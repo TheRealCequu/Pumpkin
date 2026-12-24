@@ -713,7 +713,7 @@ pub enum WorldInfoError {
         .0.display()
     )]
     InUse(PathBuf),
-    #[error("Info not found!")]
+    #[error("There is no level.dat")]
     InfoNotFound,
     #[error("Deserialization error: {0}")]
     DeserializationError(String),

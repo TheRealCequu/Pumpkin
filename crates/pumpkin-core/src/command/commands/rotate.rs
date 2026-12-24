@@ -50,10 +50,12 @@ fn rotate_entity(target: &Arc<dyn EntityBase>, yaw: f32, pitch: f32) {
     // TODO: vanilla sends `ClientboundPlayerRotationPacket` here, without a teleport, so no
     // `PlayerTeleportEvent` fires.
     let pos = entity.pos.load();
-    player.teleport_in_world(
+    let world = entity.world.load_full();
+    player.teleport_on_seat(
         pos,
         Some(yaw),
         Some(clamped_pitch),
+        world,
         TeleportCause::Command,
         true,
     );

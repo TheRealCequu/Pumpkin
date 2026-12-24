@@ -73,6 +73,12 @@ impl CaveVinesBlock {
             return false;
         };
 
+        if picker.is_some_and(|picker| {
+            !world.entity_may_change_block(picker.get_entity(), pos, new_state)
+        }) {
+            return false;
+        }
+
         Self::drop_berries(world, pos, state_id, picker);
         let pitch = rand::rng().random_range(0.8f32..1.2f32);
         world.play_sound_fine(
@@ -146,7 +152,8 @@ impl BlockBehaviour for CaveVinesBlock {
                 if args.world.get_block_state(&growth_pos).is_air() {
                     props.age += 1;
                     props.berries = rand::rng().random::<f32>() < 0.11;
-                    args.world.set_block_state(
+                    args.world.spread_block(
+                        args.position,
                         &growth_pos,
                         props.to_state_id(&Block::CAVE_VINES),
                         BlockFlags::NOTIFY_ALL,

@@ -353,6 +353,10 @@ macro_rules! impl_viewer_count_listener_for_chest {
                 old: u16,
                 new: u16,
             ) {
+                if Self::EMITS_REDSTONE {
+                    $crate::block::blocks::redstone::tell_viewer_current(world, position, old, new);
+                }
+
                 // Trigger block animation
                 world.add_synced_block_event(
                     *position,

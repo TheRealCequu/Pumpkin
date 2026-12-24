@@ -128,13 +128,8 @@ impl BlockBehaviour for CoralFanBlock {
                 props.to_state_id(dead_block)
             };
 
-            if args.world.may_fade(args.position, dead_block_state_id) {
-                args.world.set_block_state(
-                    args.position,
-                    dead_block_state_id,
-                    BlockFlags::NOTIFY_ALL,
-                );
-            }
+            args.world
+                .fade_block(args.position, dead_block_state_id, BlockFlags::NOTIFY_ALL);
         }
     }
 

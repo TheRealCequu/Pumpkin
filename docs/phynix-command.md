@@ -10,7 +10,7 @@ Only the console and operators. Normal players don't see it, and to them it answ
 
 - Every operator can look. Only operators with level 4 can change something, that is what `/op` gives.
 - No permission opens it to a player, also none from a plugin. A permission can only take something away: deny `pumpkin:command.phynix` to an operator, or just a part of it, like `pumpkin:command.phynix.config`.
-- Command blocks, functions and plugins can't use it, and `/execute as` lets nobody else in.
+- Command blocks, functions and plugins can't use it, and `/execute as` lets nobody else in. The exception is a plugin that translates the packets of older Minecraft versions: it could also type a command for an operator, so only install one you trust.
 - If a book, a sign or a message in the chat wants you to run `/phynix`, the game asks you first. Say no if you don't know why it asks.
 
 If your server is in offline mode (`online_mode = false`) without a proxy that checks the accounts, anybody can join with the name of an operator and is one. No command can protect you from that.
@@ -50,11 +50,13 @@ A setting that your hosting panel passes as a start option wins over the file. T
 | `/phynix players` | Who is online, with ping, world and region |
 | `/phynix players show <name>` | One player, with buttons to teleport, kick, ban, make operator and whitelist |
 | `/phynix worlds` | The worlds and how fast they run |
-| `/phynix worlds load <name>` | Loads a world whose folder is there |
-| `/phynix worlds create <name>` | Makes a new world. For another dimension add it to the name: `foo the_nether` or `foo the_end` |
-| `/phynix worlds unload <name>` | Saves a world and takes it off the server. Its files stay |
+| `/phynix worlds load <name>` | Loads a world whose folder is next to the main world's or in it, now and at every start |
+| `/phynix worlds create <name>` | Makes a new world and loads it at every start. For another dimension add it to the name: `foo the_nether` or `foo the_end` |
+| `/phynix worlds unload <name>` | Saves a world and takes it off the server until the next start. `forget` keeps it off after that too. Its files stay |
 | `/phynix worlds save <name>` | Saves a world |
 | `/phynix worlds teleport <name>` | Takes you to its spawn |
+| `/phynix worlds whole <name>` | Runs it [in one piece](regions.md#whole-worlds) after a restart. `split` is the way back |
+| `/phynix worlds spawn <name>` | New players start there, and dead ones without a bed |
 | `/phynix regions` | The regions, the busiest first. [What a region is](regions.md) |
 | `/phynix regions teleport <number>` | Takes you to one |
 | `/phynix plugins` | The plugins. `load`, `unload` and `hotreload on` or `off` work as in `/plugin` |

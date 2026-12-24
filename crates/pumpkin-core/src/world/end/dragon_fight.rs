@@ -1290,7 +1290,7 @@ impl DragonFight {
                         world.explode_from(
                             *crystal,
                             crystal.get_entity().pos.load(),
-                            6.0,
+                            (6.0, false),
                             crate::world::ExplosionInteraction::None,
                         );
                         crystal.get_entity().remove();
