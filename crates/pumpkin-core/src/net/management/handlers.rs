@@ -148,7 +148,24 @@ fn parse_address(text: &str) -> Result<IpAddr, RpcError> {
         .map_err(|_| RpcError::invalid_params(Some(format!("{text} is no IP address"))))
 }
 
-/// Whether an entry of a list is the one that `player` means.
+/// The address of a player who is online.
+fn address_of(server: &Server, player: Option<&PlayerDto>) -> Result<IpAddr, RpcError> {
+    let player = player.and_then(|wanted| {
+        server.get_all_players().into_iter().find(|player| {
+            let profile = &player.gameprofile;
+            wanted.id == Some(profile.id) || wanted.name.as_ref() == Some(&profile.name)
+        })
+    });
+    player
+        .map(|player| player.client.address().ip())
+        .ok_or_else(|| {
+            let text = "A ban needs an address or a player who is online".to_owned();
+            RpcError::invalid_params(Some(text))
+        })
+}
+
+/// Whether `player` means this entry of a list. Without an id that can be several, because a name
+/// can have a new owner.
 fn is_player(player: &PlayerDto, id: Uuid, name: &str) -> bool {
     player.id.map_or_else(
         || {
@@ -260,15 +277,12 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for p in &to_remove {
-                    if let Some(pos) = whitelist_guard
-                        .whitelist
-                        .iter()
-                        .position(|e| is_player(p, e.uuid, &e.name))
-                    {
-                        whitelist_guard.whitelist.remove(pos);
+                    let is_meant = |e: &mut WhitelistEntry| is_player(p, e.uuid, &e.name);
+                    for entry in whitelist_guard.whitelist.extract_if(.., is_meant) {
+                        let dto = PlayerDto::new(Some(entry.uuid), Some(entry.name));
                         server
                             .management_hub
-                            .broadcast_player_removed_from_allowlist(p);
+                            .broadcast_player_removed_from_allowlist(&dto);
                     }
                 }
                 whitelist_guard.save();
@@ -404,13 +418,10 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for p in &to_remove {
-                    if let Some(pos) = ban_guard
-                        .banned_players
-                        .iter()
-                        .position(|b| is_player(p, b.uuid, &b.name))
-                    {
-                        ban_guard.banned_players.remove(pos);
-                        server.management_hub.broadcast_player_unbanned(p);
+                    let is_meant = |b: &mut BannedPlayerEntry| is_player(p, b.uuid, &b.name);
+                    for entry in ban_guard.banned_players.extract_if(.., is_meant) {
+                        let dto = PlayerDto::new(Some(entry.uuid), Some(entry.name));
+                        server.management_hub.broadcast_player_unbanned(&dto);
                     }
                 }
                 ban_guard.save();
@@ -514,7 +525,10 @@ async fn execute_method(
             let parsed = add_bans
                 .iter()
                 .map(|ban| {
-                    let ip = ban.ip.as_deref().map(parse_address).transpose()?;
+                    let ip = match (&ban.ip, &ban.player) {
+                        (Some(ip), _) => parse_address(ip)?,
+                        (None, player) => address_of(server, player.as_ref())?,
+                    };
                     Ok((ip, parse_end(ban.expires.as_deref())?))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -526,48 +540,32 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for (ban, (ip, expires)) in add_bans.iter().zip(&parsed) {
-                    let target_ip = ip.or_else(|| {
-                        let player_dto = ban.player.as_ref()?;
+                    let ip = *ip;
+                    let entry = BannedIpEntry::new(
+                        ip,
+                        ban.source
+                            .clone()
+                            .unwrap_or_else(|| "Management server".to_string()),
+                        *expires,
+                        ban.reason.clone().unwrap_or_default(),
+                    );
+                    ip_ban_guard.banned_ips.retain(|b| b.ip != ip);
+                    ip_ban_guard.banned_ips.push(entry);
+
+                    let dto = IpBanDto {
+                        ip: Some(ip.to_string()),
+                        reason: ban.reason.clone(),
+                        source: ban.source.clone(),
+                        expires: ban.expires.clone(),
+                    };
+                    server.management_hub.broadcast_ip_banned(&dto);
+
+                    kicked.extend(
                         server
                             .get_all_players()
                             .into_iter()
-                            .find(|p| {
-                                player_dto.id.is_some_and(|id| id == p.gameprofile.id)
-                                    || player_dto
-                                        .name
-                                        .as_ref()
-                                        .is_some_and(|name| name == &p.gameprofile.name)
-                            })
-                            .map(|p| p.client.address().ip())
-                    });
-
-                    if let Some(ip) = target_ip {
-                        let entry = BannedIpEntry::new(
-                            ip,
-                            ban.source
-                                .clone()
-                                .unwrap_or_else(|| "Management server".to_string()),
-                            *expires,
-                            ban.reason.clone().unwrap_or_default(),
-                        );
-                        ip_ban_guard.banned_ips.retain(|b| b.ip != ip);
-                        ip_ban_guard.banned_ips.push(entry);
-
-                        let dto = IpBanDto {
-                            ip: Some(ip.to_string()),
-                            reason: ban.reason.clone(),
-                            source: ban.source.clone(),
-                            expires: ban.expires.clone(),
-                        };
-                        server.management_hub.broadcast_ip_banned(&dto);
-
-                        kicked.extend(
-                            server
-                                .get_all_players()
-                                .into_iter()
-                                .filter(|player| player.client.address().ip() == ip),
-                        );
-                    }
+                            .filter(|player| player.client.address().ip() == ip),
+                    );
                 }
                 ip_ban_guard.save();
             };
@@ -621,7 +619,7 @@ async fn execute_method(
             let parsed = new_bans
                 .iter()
                 .map(|ban| {
-                    let ip = ban.ip.as_deref().map(parse_address).transpose()?;
+                    let ip = parse_address(ban.ip.as_deref().unwrap_or_default())?;
                     Ok((ip, parse_end(ban.expires.as_deref())?))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -634,7 +632,7 @@ async fn execute_method(
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
 
                 for old in &ip_ban_guard.banned_ips {
-                    if !parsed.iter().any(|(ip, _)| *ip == Some(old.ip)) {
+                    if !parsed.iter().any(|(ip, _)| *ip == old.ip) {
                         server
                             .management_hub
                             .broadcast_ip_unbanned(&old.ip.to_string());
@@ -643,25 +641,24 @@ async fn execute_method(
 
                 let mut final_bans: Vec<BannedIpEntry> = Vec::new();
                 for (ban, (ip, expires)) in new_bans.iter().zip(&parsed) {
-                    if let Some(ip) = *ip {
-                        final_bans.retain(|b| b.ip != ip);
-                        final_bans.push(BannedIpEntry::new(
-                            ip,
-                            ban.source
-                                .clone()
-                                .unwrap_or_else(|| "Management server".to_string()),
-                            *expires,
-                            ban.reason.clone().unwrap_or_default(),
-                        ));
-                        if !ip_ban_guard.banned_ips.iter().any(|b| b.ip == ip) {
-                            server.management_hub.broadcast_ip_banned(ban);
-                            kicked.extend(
-                                server
-                                    .get_all_players()
-                                    .into_iter()
-                                    .filter(|player| player.client.address().ip() == ip),
-                            );
-                        }
+                    let ip = *ip;
+                    final_bans.retain(|b| b.ip != ip);
+                    final_bans.push(BannedIpEntry::new(
+                        ip,
+                        ban.source
+                            .clone()
+                            .unwrap_or_else(|| "Management server".to_string()),
+                        *expires,
+                        ban.reason.clone().unwrap_or_default(),
+                    ));
+                    if !ip_ban_guard.banned_ips.iter().any(|b| b.ip == ip) {
+                        server.management_hub.broadcast_ip_banned(ban);
+                        kicked.extend(
+                            server
+                                .get_all_players()
+                                .into_iter()
+                                .filter(|player| player.client.address().ip() == ip),
+                        );
                     }
                 }
 
@@ -764,12 +761,8 @@ async fn execute_method(
                     .write()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for p in &to_remove {
-                    if let Some(pos) = op_guard
-                        .ops
-                        .iter()
-                        .position(|o| is_player(p, o.uuid, &o.name))
-                    {
-                        let removed = op_guard.ops.remove(pos);
+                    let is_meant = |o: &mut Op| is_player(p, o.uuid, &o.name);
+                    for removed in op_guard.ops.extract_if(.., is_meant) {
                         let dto = OperatorDto {
                             player: PlayerDto::new(Some(removed.uuid), Some(removed.name)),
                             permission_level: Some(removed.level as u8),
@@ -1433,6 +1426,7 @@ mod tests {
         for mistake in [
             json!([{"ip": "203.0.113.8"}, {"ip": "203.0.113"}]),
             json!([{"ip": "203.0.113.8", "expires": "2026-12-31"}]),
+            json!([{"player": {"name": "Nobody"}}]),
         ] {
             for method in ["ip_bans/add", "ip_bans/set"] {
                 assert!(call(&server, method, mistake.clone()).await.is_err());
@@ -1450,6 +1444,12 @@ mod tests {
         let players = json!([{"name": "Steve"}, {"name": "not a name"}]);
         assert!(call(&server, "allowlist/add", players).await.is_err());
         let left = call(&server, "allowlist/remove", json!([{"name": "notch"}])).await?;
+        assert_eq!(left, json!([]));
+
+        // The name got a new owner.
+        let players = json!([{"id": Uuid::from_u128(1), "name": "Bob"}, {"id": Uuid::from_u128(2), "name": "Bob"}]);
+        call(&server, "allowlist/set", players).await?;
+        let left = call(&server, "allowlist/remove", json!([{"name": "Bob"}])).await?;
         assert_eq!(left, json!([]));
         Ok(())
     }
