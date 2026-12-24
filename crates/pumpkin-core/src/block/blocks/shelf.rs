@@ -18,7 +18,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::blocks::redstone::{block_receives_redstone_power, may_switch};
 use crate::block::entities::shelf::ShelfBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
@@ -368,7 +368,7 @@ impl BlockBehaviour for ShelfBlock {
         let state_id = args.world.get_block_state_id(args.position);
         let mut props = AcaciaShelfLikeProperties::from_state_id(state_id);
         let signal = block_receives_redstone_power(args.world, args.position);
-        if props.powered == signal {
+        if props.powered == signal || !may_switch(args.world, args.position, state_id, signal) {
             return;
         }
 

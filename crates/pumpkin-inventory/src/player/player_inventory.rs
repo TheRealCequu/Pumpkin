@@ -10,7 +10,7 @@
 use crate::entity_equipment::EntityEquipment;
 use crate::screen_handler::InventoryPlayer;
 
-use crate::inventory::{Clearable, Inventory, update_locked_stack};
+use crate::inventory::{Clearable, Inventory};
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -130,28 +130,6 @@ impl PlayerInventory {
                     .put(slot, stack);
             }
         }
-    }
-
-    /// Puts `stack` into the slot if that still holds `expected`, without a gap in between.
-    pub fn replace_slot(&self, slot: usize, expected: &ItemStack, stack: ItemStack) -> bool {
-        if let Some(slot) = self.equipment_slots.get(&slot) {
-            let mut equipment = self
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let is_unchanged = equipment.get(slot).are_equal(expected);
-            if is_unchanged {
-                equipment.put(slot, stack);
-            }
-            return is_unchanged;
-        }
-        update_locked_stack(&self.main_inventory, slot, &mut |current| {
-            let is_unchanged = current.are_equal(expected);
-            if is_unchanged {
-                *current = stack.clone();
-            }
-            is_unchanged
-        })
     }
 
     /// Puts `stack` into the hand if that still holds `expected`, without a gap in between.
@@ -547,6 +525,20 @@ impl PlayerInventory {
     /// Gives a stack to the player or drops it if inventory is full.
     pub fn offer_or_drop_stack(&self, stack: ItemStack, player: &dyn InventoryPlayer) {
         self.offer(stack, true, player);
+    }
+
+    /// Puts `stack` into the slot if that still holds `expected`, without a gap in between.
+    pub fn replace_slot(&self, slot: usize, expected: &ItemStack, stack: ItemStack) -> bool {
+        let mut stack = Some(stack);
+        self.update_locked(slot, &mut |current| {
+            if !current.are_equal(expected) {
+                return false;
+            }
+            stack.take().is_some_and(|stack| {
+                *current = stack;
+                true
+            })
+        })
     }
 
     /// Like [`Inventory::update_stack`], but nobody else can change the slot meanwhile. `update` must

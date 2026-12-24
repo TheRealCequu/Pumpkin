@@ -182,9 +182,10 @@ fn replace_entity_slots(
                 if (200..=226).contains(&mojang_slot) {
                     let ender_slot = mojang_slot - 200;
                     if ender_slot < player.ender_chest_inventory.size() {
-                        player_arc
-                            .ender_chest_inventory
-                            .set_stack(ender_slot, item_stack.clone());
+                        let stack = item_stack.clone();
+                        player_arc.run_in_tick(move |player| {
+                            player.ender_chest_inventory.set_stack(ender_slot, stack);
+                        });
                         used_items.push(item_stack);
                     }
                 } else {

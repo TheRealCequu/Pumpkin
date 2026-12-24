@@ -534,6 +534,7 @@ impl BlockRegistry {
         world: &Arc<World>,
         position: &BlockPos,
         state_id: BlockStateId,
+        player: Option<&Player>,
     ) -> bool {
         let Some(behaviour) = self.get_pumpkin_block(block.id) else {
             return false;
@@ -543,6 +544,7 @@ impl BlockRegistry {
             block,
             position,
             state_id,
+            player,
         };
         if !behaviour.is_valid_bonemeal_target(args) {
             return false;

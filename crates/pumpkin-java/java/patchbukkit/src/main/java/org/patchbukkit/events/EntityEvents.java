@@ -43,6 +43,8 @@ import org.bukkit.event.entity.CreatureSpawnEvent;
 import org.bukkit.event.entity.CreatureSpawnEvent.SpawnReason;
 import org.bukkit.event.entity.CreeperPowerEvent;
 import org.bukkit.event.entity.CreeperPowerEvent.PowerCause;
+import org.bukkit.event.entity.EntityCombustByBlockEvent;
+import org.bukkit.event.entity.EntityCombustByEntityEvent;
 import org.bukkit.event.entity.EntityCombustEvent;
 import org.bukkit.event.entity.EntityDamageByBlockEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
@@ -72,7 +74,6 @@ import org.bukkit.event.vehicle.VehicleDamageEvent;
 import org.bukkit.event.vehicle.VehicleDestroyEvent;
 import org.bukkit.event.vehicle.VehicleEnterEvent;
 import org.bukkit.event.vehicle.VehicleExitEvent;
-import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
@@ -132,7 +133,7 @@ final class EntityEvents {
         return given ? ShadowEntities.of(state) : null;
     }
 
-    private static DamageSource source(Entity victim, patchbukkit.events.DamageSource data) {
+    static DamageSource source(Entity victim, patchbukkit.events.DamageSource data) {
         ResourceKey<DamageType> type = ResourceKey.create(Registries.DAMAGE_TYPE, Identifier.parse(data.getType()));
         Vec3 position = data.hasPosition()
             ? new Vec3(data.getPosition().getX(), data.getPosition().getY(), data.getPosition().getZ()) : null;
@@ -389,7 +390,15 @@ final class EntityEvents {
     }
 
     private static Fired combust(patchbukkit.events.EntityCombustEvent data) {
-        EntityCombustEvent event = new EntityCombustEvent(bukkit(data.getEntity()), data.getDuration());
+        org.bukkit.entity.Entity entity = bukkit(data.getEntity());
+        EntityCombustEvent event;
+        if (data.hasByEntity()) {
+            event = new EntityCombustByEntityEvent(bukkit(data.getByEntity()), entity, data.getDuration());
+        } else if (data.hasByBlock()) {
+            event = new EntityCombustByBlockEvent(block(entity.getWorld(), data.getByBlock()), entity, data.getDuration());
+        } else {
+            event = new EntityCombustEvent(entity, data.getDuration());
+        }
         return new Fired(event, answer -> answer.setEntityCombust(data.toBuilder().setDuration(event.getDuration())));
     }
 
@@ -474,18 +483,16 @@ final class EntityEvents {
 
     private static Fired unleash(patchbukkit.events.EntityUnleashEvent data) {
         org.bukkit.entity.Entity entity = bukkit(data.getEntity());
-        // The server does not tell which hand it was.
         EntityUnleashEvent event = data.hasPlayer()
-            ? new PlayerUnleashEntityEvent(entity, Convert.player(data.getPlayer()), EquipmentSlot.HAND, data.getDropLeash())
+            ? new PlayerUnleashEntityEvent(entity, Convert.player(data.getPlayer()), BlockEvents.hand(data.getOffHand()), data.getDropLeash())
             : new EntityUnleashEvent(
                 entity, UnleashReason.valueOf(data.getReason().toUpperCase(Locale.ROOT)), data.getDropLeash());
         return new Fired(event, answer -> answer.setEntityUnleash(data.toBuilder().setDropLeash(event.isDropLeash())));
     }
 
     private static Fired leash(patchbukkit.events.PlayerLeashEntityEvent data) {
-        // The server does not tell which hand it was.
         return new Fired(new PlayerLeashEntityEvent(
-            bukkit(data.getEntity()), bukkit(data.getHolder()), Convert.player(data.getPlayerUuid()), EquipmentSlot.HAND));
+            bukkit(data.getEntity()), bukkit(data.getHolder()), Convert.player(data.getPlayerUuid()), BlockEvents.hand(data.getOffHand())));
     }
 
     // ---- Riding and vehicles ----

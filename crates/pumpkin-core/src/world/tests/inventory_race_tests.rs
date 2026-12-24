@@ -1,18 +1,28 @@
 //! Two players of one region tick at the same time, and one can hit or kill the other.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering::Relaxed};
 
 use pumpkin_data::{
     damage::DamageType, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
+    packet::CURRENT_MC_VERSION,
 };
 use pumpkin_inventory::{Inventory, screen_handler::ScreenHandler};
 use pumpkin_protocol::{
+    ClientPacket, RawPacket,
     codec::var_int::VarInt,
-    java::server::play::{SClientCommand, SlotActionType},
+    java::server::play::{SClientCommand, SPlayerAction, SlotActionType, Status},
+    packet::MultiVersionJavaPacket,
 };
+use pumpkin_util::math::position::BlockPos;
 
-use super::client_input_tests::{Fixture, TestResult, fixture};
-use crate::{entity::EntityBase, net::ClientPlatform};
+use super::{
+    client_input_tests::{Fixture, TestResult, fixture},
+    listener_lock_tests::listen,
+};
+use crate::{
+    entity::EntityBase, net::ClientPlatform,
+    plugin::api::events::player::player_drop_item::PlayerDropItemEvent,
+};
 
 fn screen(fixture: &Fixture) -> Arc<std::sync::Mutex<dyn ScreenHandler>> {
     fixture
@@ -120,5 +130,57 @@ async fn a_respawn_waits_for_the_items_of_the_death() -> TestResult {
     assert!(!is_accepted());
     player.run_tick_work();
     assert!(is_accepted());
+    Ok(())
+}
+
+/// The player throws one of 16 snowballs, and is killed on another thread while plugins hear of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_is_killed_during_a_packet_finishes_it_first() -> TestResult {
+    let fixture = fixture().await?;
+    let player = &fixture.player;
+    let stack = ItemStack::new(16, &Item::SNOWBALL);
+    player.inventory().set_stack(0, stack);
+    let fallen = {
+        let world = fixture.world.clone();
+        move || -> u32 {
+            let entities = world.entities.load();
+            let items = entities
+                .iter()
+                .filter_map(|entity| entity.get_item_entity());
+            items.map(|item| u32::from(item.stack().item_count)).sum()
+        }
+    };
+    let (killed, seen) = (player.clone(), Arc::new(std::sync::Mutex::new(Vec::new())));
+    let (seen_there, fallen_there) = (seen.clone(), fallen.clone());
+    listen(&fixture.server, move |_: &mut PlayerDropItemEvent| {
+        let kill = || {
+            killed.living_entity.hurt_cooldown.store(0, Relaxed);
+            killed.damage(killed.as_ref(), 1000.0, DamageType::STARVE)
+        };
+        std::thread::scope(|scope| scope.spawn(kill).join()).unwrap();
+        let undecided = killed.death_undecided.load(Relaxed);
+        seen_there.lock().unwrap().push((fallen_there(), undecided));
+    });
+    let throw = SPlayerAction {
+        status: VarInt(Status::DropItem as i32),
+        position: BlockPos::ZERO,
+        face: 0,
+        sequence: VarInt(0),
+    };
+    let mut payload = Vec::new();
+    throw.write_packet_data(&mut payload, &CURRENT_MC_VERSION)?;
+    let packet = RawPacket {
+        id: SPlayerAction::to_id(CURRENT_MC_VERSION),
+        payload: payload.into(),
+    };
+    assert!(player.queue_inbound(packet));
+
+    let turn = player.get_entity().claim_tick();
+    player.process_inbound_packets(|_| true);
+    drop(turn);
+    assert_eq!(*seen.lock().unwrap(), [(0, true)]);
+    assert!(player.inventory().is_empty());
+    assert_eq!(fallen(), 16);
+    assert!(!player.death_undecided.load(Relaxed));
     Ok(())
 }

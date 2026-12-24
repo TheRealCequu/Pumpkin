@@ -137,13 +137,14 @@ def commands_functions(t):
         bot.sync()
         return t.server.probe("senders").get(word)
 
-    t.equal("the console", "console with rights", who("console", "probe-who console"))
+    t.equal("the console", "console with rights", who("console", "probe-who console", t.server.run))
     t.equal("a player", "player with rights", who("player", "probe-who player", bot.command))
     block = "minecraft:command_block{auto:1b,Command:\"probe-who block\"}"
     t.check("a command block", "block", got := who("block", f"setblock {x} {y} {z} {block}"), str(got).startswith("block"))
-    t.equal("a function of the tick is not the console", "other", who("tick", "list"))
-    starts = "probe-who function" if t.broken_by("the console runs it itself") else "function probe:who"
-    t.equal("nor one that the console starts", "other", who("function", starts))
+    # The same rights as a command block.
+    t.equal("a function of the tick is not the console", "other with rights", who("tick", "list"))
+    starts = "probe-who function" if t.broken_by("the console runs it itself") else t.server.vanilla("function probe:who")
+    t.equal("nor one that the console starts", "other with rights", who("function", starts, t.server.run))
     t.equal("one of a player is the player", "player with rights", who("function", "function probe:who", bot.command))
 
 

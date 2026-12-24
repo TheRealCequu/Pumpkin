@@ -18,7 +18,7 @@ use crate::{
     world::{World, game_event::GameEventContext},
 };
 
-use super::redstone::block_receives_redstone_power;
+use super::redstone::{block_receives_redstone_power, may_switch};
 
 #[pumpkin_block("minecraft:note_block")]
 pub struct NoteBlock;
@@ -84,7 +84,9 @@ impl BlockBehaviour for NoteBlock {
         let mut note_props = NoteBlockLikeProperties::from_state_id(block_state.id);
         let powered = block_receives_redstone_power(args.world, args.position);
         // check if powered state changed
-        if note_props.powered != powered {
+        if note_props.powered != powered
+            && may_switch(args.world, args.position, block_state.id, powered)
+        {
             if powered {
                 Self::play_note(&note_props, args.world, args.position, None);
             }

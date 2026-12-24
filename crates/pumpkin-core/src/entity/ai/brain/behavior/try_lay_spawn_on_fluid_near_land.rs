@@ -42,11 +42,15 @@ pub fn create(spawn_block: &'static Block) -> OneShot {
                         let world = tick.world.clone();
                         tick.defer_with_update(
                             move |mob| {
-                                world.set_block_state(
+                                let spawn = spawn_block.default_state.id;
+                                if !world.entity_may_change_block(
+                                    mob.get_entity(),
                                     &spawn_pos,
-                                    spawn_block.default_state.id,
-                                    BlockFlags::NOTIFY_ALL,
-                                );
+                                    spawn,
+                                ) {
+                                    return;
+                                }
+                                world.set_block_state(&spawn_pos, spawn, BlockFlags::NOTIFY_ALL);
                                 let source: &dyn EntityBase = mob;
                                 world.emit_game_event_with_context(
                                     pumpkin_data::game_event::GameEvent::BlockPlace.name(),

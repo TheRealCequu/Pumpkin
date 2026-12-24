@@ -1,8 +1,9 @@
 package org.patchbukkit.bootstrap;
 
-import java.io.IOException;
 import java.lang.reflect.Field;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import org.bukkit.NamespacedKey;
@@ -25,12 +26,15 @@ final class PersistentData extends CraftPersistentDataContainer {
     }
 
     private final CraftEntity owner;
+    /** What the server has. */
+    private Map<String, Tag> known = Map.of();
 
     private PersistentData(CraftEntity owner, CraftPersistentDataContainer old) {
         super(old.getRaw(), old.getDataTagTypeRegistry());
         this.owner = owner;
     }
 
+    /** For every new object, because a plugin may keep the container from then on. */
     static void install(CraftEntity entity) {
         CraftPersistentDataContainer old = entity.getPersistentDataContainer();
         if (old instanceof PersistentData) return;
@@ -41,45 +45,68 @@ final class PersistentData extends CraftPersistentDataContainer {
         }
     }
 
+    static PersistentData of(CraftEntity entity) {
+        return (PersistentData) entity.getPersistentDataContainer();
+    }
+
+    /** Before the values from the server are put in. The others stay, somebody may be reading them. */
+    void keepOnly(Set<String> keys) {
+        getRaw().keySet().retainAll(keys);
+    }
+
+    void isKnown() {
+        known = getTagsCloned();
+    }
+
+    /** Tells the server what has changed. */
+    void push() {
+        CompoundTag changed = new CompoundTag();
+        getRaw().forEach((key, value) -> {
+            if (!value.equals(known.get(key))) changed.put(key, value);
+        });
+        List<String> removed = known.keySet().stream().filter(key -> !getRaw().containsKey(key)).toList();
+        if (changed.isEmpty() && removed.isEmpty()) return;
+        if (ShadowEntities.pushPersistentData(owner, changed, removed)) isKnown();
+    }
+
     @Override
     public <T, Z> void set(NamespacedKey key, PersistentDataType<T, Z> type, Z value) {
-        super.set(key, type, value);
-        ShadowEntities.pushPersistentData(owner);
+        ShadowEntities.edit(owner, () -> super.set(key, type, value), this::push);
     }
 
     @Override
     public void remove(NamespacedKey key) {
-        super.remove(key);
-        ShadowEntities.pushPersistentData(owner);
+        ShadowEntities.edit(owner, () -> super.remove(key), this::push);
+    }
+
+    /** Instead of copyTo of the container the tags come from, which would go past this one. */
+    void take(Map<String, Tag> tags, boolean replace) {
+        ShadowEntities.edit(owner, () -> {
+            if (replace) {
+                getRaw().putAll(tags);
+            } else {
+                tags.forEach(getRaw()::putIfAbsent);
+            }
+        }, this::push);
     }
 
     @Override
     public void put(String key, Tag base) {
-        super.put(key, base);
-        ShadowEntities.pushPersistentData(owner);
+        ShadowEntities.edit(owner, () -> super.put(key, base), this::push);
     }
 
     @Override
     public void putAll(Map<String, Tag> map) {
-        super.putAll(map);
-        ShadowEntities.pushPersistentData(owner);
+        ShadowEntities.edit(owner, () -> super.putAll(map), this::push);
     }
 
     @Override
     public void putAll(CompoundTag compound) {
-        super.putAll(compound);
-        ShadowEntities.pushPersistentData(owner);
+        ShadowEntities.edit(owner, () -> super.putAll(compound), this::push);
     }
 
     @Override
     public void clear() {
-        super.clear();
-        ShadowEntities.pushPersistentData(owner);
-    }
-
-    @Override
-    public void readFromBytes(byte[] bytes, boolean clear) throws IOException {
-        super.readFromBytes(bytes, clear);
-        ShadowEntities.pushPersistentData(owner);
+        ShadowEntities.edit(owner, () -> super.clear(), this::push);
     }
 }

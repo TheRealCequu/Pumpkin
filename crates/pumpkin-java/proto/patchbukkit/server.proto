@@ -18,6 +18,7 @@ service ServerCalls {
   rpc ChangeUserList(ChangeUserListRequest) returns (google.protobuf.Empty);
   // A player who was here before. The answer is empty if the server does not know them.
   rpc FindProfile(Profile) returns (Profile);
+  rpc GetSavedPlayer(patchbukkit.common.UUID) returns (SavedPlayer);
   rpc CreateWorld(CreateWorldRequest) returns (patchbukkit.common.UUID);
   rpc CanUnloadWorld(patchbukkit.common.UUID) returns (CanUnloadWorldResponse);
   rpc UnloadWorld(patchbukkit.common.UUID) returns (google.protobuf.Empty);
@@ -51,6 +52,12 @@ message ServerInfoResponse {
   int32 max_world_size = 23;
   string motd_legacy = 24;
   int32 op_permission_level = 25;
+  string player_data_folder = 26;
+}
+
+message SavedPlayer {
+  // As a Bukkit server saves them. Empty if the player was never here.
+  bytes nbt = 1;
 }
 
 // Only what is there changes.

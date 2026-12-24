@@ -1,6 +1,5 @@
-use pumpkin_data::Block;
 use pumpkin_data::{
-    BlockState, BlockStateId,
+    Block, BlockState, BlockStateId,
     block_properties::{DriedGhastLikeProperties, HorizontalFacing},
     entity::EntityType,
     fluid::Fluid,
@@ -94,16 +93,18 @@ impl BlockBehaviour for DriedGhastBlock {
         let mut props = DriedGhastLikeProperties::from_state_id(state_id);
         if props.waterlogged {
             if props.hydration < MAX_HYDRATION_LEVEL {
+                props.hydration += 1;
+                if !args.world.grow_block(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS,
+                ) {
+                    return;
+                }
                 args.world.play_sound(
                     Sound::BlockDriedGhastTransition,
                     SoundCategory::Blocks,
                     &args.position.to_f64(),
-                );
-                props.hydration += 1;
-                args.world.set_block_state(
-                    args.position,
-                    props.to_state_id(args.block),
-                    BlockFlags::NOTIFY_LISTENERS,
                 );
             } else {
                 if !args

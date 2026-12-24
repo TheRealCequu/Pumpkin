@@ -25,8 +25,11 @@ pub fn build() -> TokenStream {
     let mut category_variants = Vec::new();
     let mut category_from_id_arms = Vec::new();
     let mut category_from_name_arms = Vec::new();
+    let mut category_to_name_arms = Vec::new();
     let mut custom_stat_variants = Vec::new();
     let mut custom_stat_from_id_arms = Vec::new();
+    let mut custom_stat_to_name_arms = Vec::new();
+    let mut custom_stat_from_name_arms = Vec::new();
 
     for (category_name, data) in &stats_data {
         let category_ident = format_ident!(
@@ -39,6 +42,7 @@ pub fn build() -> TokenStream {
         let category_name_stripped = category_name.replace("minecraft:", "");
         category_from_name_arms
             .push(quote! { #category_name_stripped => Some(Self::#category_ident) });
+        category_to_name_arms.push(quote! { Self::#category_ident => #category_name_stripped });
 
         if category_name == "minecraft:custom" {
             for (stat_name, entry) in &data.entries {
@@ -47,6 +51,9 @@ pub fn build() -> TokenStream {
                 let stat_id = entry.id;
                 custom_stat_variants.push(quote! { #stat_ident = #stat_id });
                 custom_stat_from_id_arms.push(quote! { #stat_id => Some(Self::#stat_ident) });
+                let stat_name = stat_name.trim_start_matches("minecraft:");
+                custom_stat_to_name_arms.push(quote! { Self::#stat_ident => #stat_name });
+                custom_stat_from_name_arms.push(quote! { #stat_name => Some(Self::#stat_ident) });
             }
         }
     }
@@ -77,6 +84,13 @@ pub fn build() -> TokenStream {
                     _ => None,
                 }
             }
+
+            #[must_use]
+            pub const fn to_name(self) -> &'static str {
+                match self {
+                    #(#category_to_name_arms,)*
+                }
+            }
         }
 
         impl TryFrom<i32> for StatisticCategory {
@@ -99,6 +113,21 @@ pub fn build() -> TokenStream {
                 match id {
                     #(#custom_stat_from_id_arms,)*
                     _ => None,
+                }
+            }
+
+            #[must_use]
+            pub fn from_name(name: &str) -> Option<Self> {
+                match name.strip_prefix("minecraft:").unwrap_or(name) {
+                    #(#custom_stat_from_name_arms,)*
+                    _ => None,
+                }
+            }
+
+            #[must_use]
+            pub const fn to_name(self) -> &'static str {
+                match self {
+                    #(#custom_stat_to_name_arms,)*
                 }
             }
         }

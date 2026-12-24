@@ -74,6 +74,11 @@ fn try_convert_to_mud(
     }
 
     let world = player.world();
+    let mud = Block::MUD.default_state.id;
+    if !world.entity_may_change_block(player.get_entity(), &location, mud) {
+        player.resync_container();
+        return BlockActionResult::Fail;
+    }
     world.play_sound(
         Sound::EntityGenericSplash,
         SoundCategory::Blocks,
@@ -85,11 +90,7 @@ fn try_convert_to_mud(
         &location.to_f64(),
     );
     world.emit_game_event(GameEvent::FluidPlace.name(), location.to_f64());
-    world.set_block_state(
-        &location,
-        Block::MUD.default_state.id,
-        BlockFlags::NOTIFY_ALL,
-    );
+    world.set_block_state(&location, mud, BlockFlags::NOTIFY_ALL);
 
     player.increment_stat(StatisticCategory::Used, i32::from(item.item.id), 1);
 

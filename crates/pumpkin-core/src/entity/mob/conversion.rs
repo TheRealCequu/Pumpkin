@@ -36,10 +36,13 @@ impl ConversionParams {
     }
 }
 
+/// Returns `None` if the mob stays what it is. `may_convert` gets the new entity before it has
+/// anything that `from` loses by it.
 pub fn convert_to(
     from: &dyn Mob,
     entity_type: &'static EntityType,
     params: ConversionParams,
+    may_convert: impl FnOnce(&Arc<dyn EntityBase>) -> bool,
     after_conversion: impl FnOnce(&dyn Mob),
 ) -> Option<Arc<dyn EntityBase>> {
     let from_entity = from.get_entity();
@@ -55,25 +58,36 @@ pub fn convert_to(
     );
     let to = converted.get_mob()?;
     convert_single(from, to, params);
+    if !may_convert(&converted) || from_entity.is_removed() {
+        return None;
+    }
+    if params.keep_equipment {
+        from.get_mob_entity()
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .equipment
+            .clear();
+    }
     after_conversion(to);
     let leash_holder = from_entity.get_leash_holder();
     let exempt = ExemptionScope::enter(Exemption::All);
-    world.spawn_entity_for(converted.clone(), params.reason);
+    let spawned = world.spawn_entity_for(converted.clone(), params.reason);
     drop(exempt);
-    if let Some(holder) = leash_holder {
+    if spawned && let Some(holder) = leash_holder {
         converted.get_entity().attach_leash(&holder);
     }
     from_entity.remove();
     Some(converted)
 }
 
-/// Spawns one split-off child of a dying mob, run while the parent is removed.
+/// Makes one split-off child of a dying mob, run while the parent is removed.
 pub fn split_on_death(
     from: &dyn Mob,
     entity_type: &'static EntityType,
-    team: Option<&str>,
     after_conversion: impl FnOnce(&dyn Mob),
-) {
+) -> Option<Arc<dyn EntityBase>> {
     let from_entity = from.get_entity();
     let world = from_entity.world.load_full();
     let converted = from_type(
@@ -82,15 +96,18 @@ pub fn split_on_death(
         &world,
         uuid::Uuid::new_v4(),
     );
-    let Some(to) = converted.get_mob() else {
-        return;
-    };
+    let to = converted.get_mob()?;
     convert_common(
         from,
         to,
         ConversionParams::single(false, false, CreatureSpawnReason::SlimeSplit),
     );
     after_conversion(to);
+    Some(converted)
+}
+
+pub fn spawn_split_child(from: &dyn Mob, converted: &Arc<dyn EntityBase>, team: Option<&str>) {
+    let world = from.get_entity().world.load_full();
     if world.spawn_entity_for(converted.clone(), CreatureSpawnReason::SlimeSplit)
         && let Some(team) = team
     {
@@ -115,7 +132,7 @@ fn convert_single(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
     to_entity.velocity.store(from_entity.velocity.load());
 
     if params.keep_equipment {
-        let mut from_equipment = from_living
+        let from_equipment = from_living
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -123,7 +140,7 @@ fn convert_single(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (slot, stack) in std::mem::take(&mut from_equipment.equipment) {
+        for (slot, stack) in from_equipment.equipment.clone() {
             if stack.is_empty() {
                 continue;
             }
@@ -304,12 +321,21 @@ impl ConversionTracker {
         reason: CreatureSpawnReason,
         post_conversion: impl FnOnce(&dyn Mob),
     ) {
+        let transform_reason = match reason {
+            CreatureSpawnReason::Drowned => "DROWNED",
+            CreatureSpawnReason::Frozen => "FROZEN",
+            _ => "UNKNOWN",
+        };
         self.tick(mob, afflicted, || {
             let world = mob.get_entity().world.load_full();
-            convert_to(
+            let converted = convert_to(
                 mob,
                 converts_to,
                 ConversionParams::single(true, true, reason),
+                |into| {
+                    mob.get_entity()
+                        .may_transform(std::slice::from_ref(into), transform_reason)
+                },
                 |converted| {
                     post_conversion(converted);
                     let converted = converted.get_entity();
@@ -318,6 +344,10 @@ impl ConversionTracker {
                     }
                 },
             );
+            if converted.is_none() {
+                self.conversion_time
+                    .store(self.total_conversion_time, Relaxed);
+            }
         });
     }
 

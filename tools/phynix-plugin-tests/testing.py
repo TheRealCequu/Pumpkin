@@ -19,7 +19,7 @@ class Broken:
 
 
 def test(
-    plugins=(), broken=None, files=None, functions=None, alone=False, tty=False, nether=False, only=None,
+    plugins=(), broken=None, files=None, functions=None, alone=False, tty=False, nether=True, only=None,
     slow=False
 ):
     """
@@ -28,7 +28,6 @@ def test(
     files      path in the plugin folder -> text, or a function of the jars that returns it
     functions  data pack functions of the namespace `probe`, `#tick` is the list of those that run each tick
     alone      the test stops the server or may freeze it, so nobody shares it
-    nether     the server has a nether
     only       the servers it makes sense on, "phynix" or "paper"
     slow       only runs when it is asked for by name
     """
@@ -43,7 +42,6 @@ def test(
             "functions": functions or {},
             "alone": alone,
             "tty": tty,
-            "nether": nether,
             "only": only,
             "slow": slow,
         }
@@ -210,7 +208,9 @@ class Test:
     def rejoin(self, bot):
         """The same player after a restart of the server."""
         bot.bots = self.program()
+        since = self.server.mark()
         bot.join()
+        self.server.process.wait_line(f"{bot.name} joined the game", 20, since)
 
     def put(self, bot, position):
         x, y, z = position
@@ -222,6 +222,13 @@ class Test:
         deadline = time.monotonic() + 15
         while bot.block(x, y - 1, z) is None and time.monotonic() < deadline:
             time.sleep(0.1)
+            # EssentialsX sends who is new to the spawn, a moment after the join.
+            if bot.since(mark, "teleport")[-1]["position"] != [x + 0.5, y, z + 0.5]:
+                mark = bot.mark()
+                self.console(f"tp {bot.name} {x + 0.5} {y} {z + 0.5}")
+                bot.wait("teleport", since=mark)
+        if bot.block(x, y - 1, z) is None:
+            raise BotError(f"{bot.name} got no chunk at {position} for 15 seconds")
         bot.sync()
 
     def end(self):

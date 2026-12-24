@@ -31,7 +31,7 @@ impl BlockBehaviour for SugarCaneBlock {
             let state_id = args.world.get_block_state(args.position).id;
             let age = CactusLikeProperties::from_state_id(state_id).age;
             if age == 15 {
-                args.world.set_block_state(
+                args.world.grow_block(
                     &args.position.up(),
                     args.block.default_state.id,
                     BlockFlags::NOTIFY_ALL,

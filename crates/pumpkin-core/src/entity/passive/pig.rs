@@ -1,3 +1,4 @@
+use crate::plugin::api::events::entity::pig_zap::PigZapEvent;
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicU8, Ordering},
@@ -339,12 +340,23 @@ impl Mob for PigEntity {
 
     fn mob_on_lightning_strike(&self, caller: &dyn EntityBase, lightning: &LightningBoltEntity) {
         let world = self.get_entity().world.load_full();
+        let mut refused = false;
         let converted = (world.level_info.load().difficulty != Difficulty::Peaceful)
             .then(|| {
                 convert_to(
                     self,
                     &EntityType::ZOMBIFIED_PIGLIN,
                     ConversionParams::single(false, true, CreatureSpawnReason::Lightning),
+                    |piglin| {
+                        refused = world.cancelled_by_plugin(|| PigZapEvent {
+                            entity_id: self.get_entity().entity_id,
+                            lightning_id: lightning.get_entity().entity_id,
+                            pig_zombie_id: piglin.get_entity().entity_id,
+                            pig_zombie: Some(piglin.clone()),
+                            cancelled: false,
+                        });
+                        !refused
+                    },
                     |zp| {
                         let difficulty =
                             RegionalDifficulty::at(&world, self.get_entity().pos.load());
@@ -356,7 +368,7 @@ impl Mob for PigEntity {
                 )
             })
             .flatten();
-        if converted.is_none() {
+        if converted.is_none() && !refused {
             self.mob_entity
                 .living_entity
                 .on_lightning_strike(caller, lightning);

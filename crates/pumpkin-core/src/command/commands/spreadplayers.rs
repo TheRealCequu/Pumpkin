@@ -21,6 +21,7 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::world::World;
+use std::fmt::{Debug, LowerExp};
 use std::sync::Arc;
 
 const DESCRIPTION: &str = "Teleports entities to random surface locations within an area.";
@@ -304,13 +305,19 @@ fn assign_piles(targets: &[Arc<dyn EntityBase>], respect_teams: bool) -> (usize,
     (teams.len(), pile_of_target)
 }
 
-/// Java's `Float.toString`, which vanilla's messages use for the center.
-fn java_float_string(value: f32) -> String {
-    if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+/// Java's `Float.toString` and `Double.toString`.
+pub(super) fn java_float_string<T: Into<f64> + Copy + Debug + LowerExp>(value: T) -> String {
+    let magnitude = value.into();
+    if magnitude.is_infinite() {
+        return if magnitude > 0.0 {
+            "Infinity"
+        } else {
+            "-Infinity"
+        }
+        .to_string();
     }
-    let magnitude = value.abs();
-    if magnitude == 0.0 || (1e-3..1e7).contains(&magnitude) {
+    let magnitude = magnitude.abs();
+    if magnitude.is_nan() || magnitude == 0.0 || (1e-3..1e7).contains(&magnitude) {
         // Debug prints the shortest round-trip digits with a `.0` on whole numbers.
         return format!("{value:?}");
     }

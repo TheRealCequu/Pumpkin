@@ -1,3 +1,4 @@
+use crate::entity::ai::goal::swim::SwimGoal;
 use crate::entity::ai::goal::{Controls, Goal, GoalReach, PrioritizedGoal};
 use crate::entity::mob::Mob;
 use crossbeam::atomic::AtomicCell;
@@ -229,6 +230,24 @@ impl GoalSelector {
             reach.add(report?);
         }
         Some(())
+    }
+
+    /// Not in vanilla: runs the float goal alone, for mobs a plugin made unaware.
+    /// Returns whether the mob has one.
+    pub(in crate::entity) fn tick_float(selector: &Self, mob: &dyn Mob) -> bool {
+        let goals = Self::snapshot(selector);
+        let Some(entry) = goals
+            .iter()
+            .find(|entry| entry.type_id == TypeId::of::<SwimGoal>())
+        else {
+            return false;
+        };
+        Self::call(selector, entry, mob, None, |goal| {
+            if goal.can_start(mob) {
+                goal.tick(mob);
+            }
+        });
+        true
     }
 
     fn candidate(entry: &RegisteredGoal, disabled: Controls) -> bool {

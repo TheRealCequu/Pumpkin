@@ -2,7 +2,9 @@ package org.patchbukkit.bootstrap;
 
 import com.google.protobuf.Empty;
 import com.destroystokyo.paper.event.server.WhitelistToggleEvent;
+import java.lang.reflect.Field;
 import java.util.Arrays;
+import java.util.Map;
 import java.util.logging.Level;
 import net.bytebuddy.asm.Advice;
 import net.bytebuddy.implementation.bytecode.assign.Assigner;
@@ -10,6 +12,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.dedicated.DedicatedServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.server.permissions.PermissionLevel;
 import org.bukkit.Bukkit;
@@ -224,8 +227,22 @@ public final class ServerBridge {
                 world.getName()
             );
         }
-        WorldSettings.detach(((CraftWorld) world).getHandle());
         ServerCalls.unloadWorld(BridgeUtils.convertUuid(world.getUID()));
+        WorldSettings.detach(((CraftWorld) world).getHandle());
+    }
+
+    /** Takes a world out of Java's lists that the server no longer has. */
+    @SuppressWarnings("unchecked")
+    public static void remove(World world) {
+        ServerLevel level = ((CraftWorld) world).getHandle();
+        try {
+            Field worlds = CraftServer.class.getDeclaredField("worlds");
+            worlds.setAccessible(true);
+            ((Map<String, World>) worlds.get(Bukkit.getServer())).values().remove(world);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException(e);
+        }
+        level.getServer().removeLevel(level);
     }
 
     public static final class Get {

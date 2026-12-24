@@ -68,7 +68,8 @@ impl BlockBehaviour for KelpBlock {
                 let growth_pos = args.position.up();
                 if args.world.get_block(&growth_pos) == &Block::WATER {
                     props.age += 1;
-                    args.world.set_block_state(
+                    args.world.spread_block(
+                        args.position,
                         &growth_pos,
                         props.to_state_id(&Block::KELP),
                         BlockFlags::NOTIFY_ALL,

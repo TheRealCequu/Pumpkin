@@ -1,4 +1,4 @@
-use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::blocks::redstone::{block_receives_redstone_power, may_switch};
 use crate::block::{
     BlockBehaviour, BlockMetadata, OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
 };
@@ -83,6 +83,7 @@ impl BlockBehaviour for SkullBlock {
             .block
             .with_property(state, pumpkin_data::Property::Powered(powered))
             && state != updated
+            && may_switch(args.world, args.position, state, powered)
         {
             args.world
                 .set_block_state(args.position, updated, BlockFlags::NOTIFY_LISTENERS);

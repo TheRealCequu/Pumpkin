@@ -8,6 +8,7 @@ use pumpkin_core::{
 };
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_util::{PermissionLvl, text::TextComponent};
+use tracing::info;
 
 use crate::{
     calls, commands,
@@ -34,7 +35,8 @@ pub fn register_commands(request: RegisterCommandsRequest) -> CallResult<Registe
 pub fn run_command(request: CommandRequest) -> CallResult<CommandResult> {
     let server = crate::server()?;
     let from = request.sender.ok_or("a command needs a sender")?;
-    let messages = Arc::new(Mutex::new(Vec::new()));
+    // `None` once the command has ended. Some commands answer later, when nobody waits here.
+    let messages = Arc::new(Mutex::new(Some(Vec::new())));
     let line = request.line.trim_start_matches('/');
     // The command changes things as long as it runs, so the claims stay until it ends.
     let mut claimed_player = None;
@@ -51,10 +53,15 @@ pub fn run_command(request: CommandRequest) -> CallResult<CommandResult> {
             .map(|main| claim_world(main, Access::Write))
             .transpose()?;
         let messages = Arc::clone(&messages);
+        let name = from.name.clone();
         CommandSender::Plugin(
             level(from.permission_level),
             Arc::new(move |text: TextComponent| {
-                lock(&messages).push(text.to_json_for_version(&CURRENT_MC_VERSION));
+                if let Some(messages) = &mut *lock(&messages) {
+                    messages.push(text.to_json_for_version(&CURRENT_MC_VERSION));
+                } else {
+                    info!("Answer to {name}: {}", text.to_pretty_console());
+                }
             }),
         )
     };
@@ -89,7 +96,7 @@ pub fn run_command(request: CommandRequest) -> CallResult<CommandResult> {
         dispatcher.handle_command(&source, line);
     }
     drop((claimed_player, claimed_world));
-    let messages = std::mem::take(&mut *lock(&messages));
+    let messages = lock(&messages).take().unwrap_or_default();
     Ok(CommandResult {
         known,
         messages,

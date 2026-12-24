@@ -276,6 +276,11 @@ public final class ShadowBlockEntities {
         boolean outer = busy;
         busy = true;
         try {
+            // Another container can stand there meanwhile, and it must not get these items.
+            if (!Mirrors.isMirrored(live) && !live.isValidBlockState(Block.stateById(fetch(place).getState()))) {
+                drop(place, live);
+                return;
+            }
             Mirrors.adopt(live, place.world());
             CompoundTag own = save(server, live);
             if (own.equals(base.own())) return;
@@ -381,7 +386,7 @@ public final class ShadowBlockEntities {
         return ByteString.copyFrom(bytes.toByteArray());
     }
 
-    static CompoundTag read(ByteString data) {
+    public static CompoundTag read(ByteString data) {
         try {
             return NbtIo.read(new DataInputStream(new ByteArrayInputStream(data.toByteArray())));
         } catch (IOException e) {

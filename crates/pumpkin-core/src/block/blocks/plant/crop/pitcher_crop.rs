@@ -71,11 +71,13 @@ impl PitcherCropBlock {
         if Self::can_grow(world, lower_pos, lower_props, updated_age) {
             let mut new_lower = lower_props;
             new_lower.age = updated_age;
-            world.set_block_state(
+            if !world.grow_block(
                 lower_pos,
                 new_lower.to_state_id(&Block::PITCHER_CROP),
                 BlockFlags::NOTIFY_LISTENERS,
-            );
+            ) {
+                return;
+            }
             if updated_age >= 3 {
                 let mut upper_props = new_lower;
                 upper_props.half = DoubleBlockHalf::Upper;
@@ -172,8 +174,13 @@ impl BlockBehaviour for PitcherCropBlock {
     }
 
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
-        if args.entity.get_entity().entity_type == &EntityType::RAVAGER
-            && args.world.level_info.load().game_rules.mob_griefing
+        let entity = args.entity.get_entity();
+        if entity.entity_type == &EntityType::RAVAGER
+            && args.world.entity_may_break_block(
+                entity,
+                args.position,
+                !args.world.level_info.load().game_rules.mob_griefing,
+            )
         {
             args.world
                 .break_block(args.position, None, BlockFlags::NOTIFY_ALL);
