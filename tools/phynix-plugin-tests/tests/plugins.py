@@ -187,7 +187,8 @@ def essentials_condition(t):
     bot = t.bot("Patient", op=True)
     # EssentialsX protects who is new for a moment.
     time.sleep(5)
-    plugin = (lambda command: None) if t.broken_by("the plugin does nothing") else t.server.run
+    # WorldGuard has a /heal and a /god too.
+    plugin = lambda command: t.broken_by("the plugin does nothing") or t.server.run(f"essentials:{command}")
     value = lambda name: float(t.query(f"data get entity {bot.name} {name}", r"entity data: ([\d.]+)").rsplit(" ", 1)[1].rstrip("f"))
     t.console(f"clear {bot.name}", "gamerule minecraft:natural_health_regeneration false")
     hurt, healed = [], []
