@@ -40,6 +40,20 @@ def journal_of(t, bot, name):
     ]
 
 
+@test(broken={"nothing changes": "a selector knows the new game mode"})
+def player_selectors(t):
+    """Selectors read the players themselves. Nobody has asked for the values before."""
+    bot = t.bot("Chosen")
+    find = lambda what: bot.name in t.server.probe(f"select @a[{what}]")
+    t.equal("a selector knows the game mode", False, find("gamemode=adventure"))
+    if not t.broken_by("nothing changes"):
+        t.console(f"gamemode adventure {bot.name}", f"tag {bot.name} add chosen", f"xp set {bot.name} 7 levels")
+        time.sleep(0.5)
+    t.equal("a selector knows the new game mode", True, find("gamemode=adventure"))
+    t.equal("the new level", True, find("level=7"))
+    t.equal("and the new tag", True, find("tag=chosen"))
+
+
 @test(alone=True, broken={"nobody changes the texts": "the changed join message"})
 def join_and_leave(t):
     """The events of a visit come in order, find the right player and decide what the others read."""

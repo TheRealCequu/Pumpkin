@@ -82,6 +82,7 @@ message EntityState {
   bool sneaking = 15;
   bool swimming = 21;
   bool invisible = 22;
+  bool gliding = 23;
   repeated patchbukkit.common.UUID passengers = 16;
   patchbukkit.common.UUID vehicle = 17;
   int32 ticks_lived = 18;

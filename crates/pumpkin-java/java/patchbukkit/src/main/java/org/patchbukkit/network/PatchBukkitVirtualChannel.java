@@ -35,6 +35,8 @@ public class PatchBukkitVirtualChannel extends EmbeddedChannel {
     final java.util.concurrent.locks.ReentrantLock state = new java.util.concurrent.locks.ReentrantLock();
     /** The persistent data of the player as the server has it. Only the main thread uses it. */
     net.minecraft.nbt.CompoundTag data;
+    /** Which state of the server the player has. See {@link org.patchbukkit.bridge.NativeCall#version()}. */
+    volatile long version = -1;
     ShadowStatistics statistics;
     /** Whether the client reads the packets of Java. */
     private final boolean readsJava;

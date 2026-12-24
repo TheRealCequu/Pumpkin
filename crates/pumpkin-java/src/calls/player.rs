@@ -40,9 +40,9 @@ use crate::{
         common,
         player::{
             ChangePlayerRequest, ChangePlayerResponse, ClientOptions, Experience, Food,
-            KickPlayerRequest, PlayerAbilities, PlayerProfile, PlayerState, ProfileProperty,
-            RespawnPoint, SendChatRequest, Statistic, TeleportPlayerRequest,
-            TeleportPlayerResponse, change_player_request::Change,
+            KickPlayerRequest, OnlinePlayer, OnlinePlayers, PlayerAbilities, PlayerProfile,
+            PlayerState, ProfileProperty, RespawnPoint, SendChatRequest, Statistic,
+            TeleportPlayerRequest, TeleportPlayerResponse, change_player_request::Change,
         },
     },
 };
@@ -138,7 +138,7 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
             .load()
             .filter(|_| player.is_sleeping())
             .map(|bed| vector(bed.0.to_f64())),
-        op: player.permission_lvl.load() > PermissionLvl::Zero,
+        op: is_operator(&player),
         ping: player.ping.load(Relaxed).cast_signed(),
         brand: match player.client.as_ref() {
             ClientPlatform::Java(client) => client.brand.load().as_ref().clone(),
@@ -161,6 +161,28 @@ pub fn get_player_state(id: common::Uuid) -> CallResult<PlayerState> {
         respawn_point: respawn_point(&player),
         sleeping_ignored: player.sleeping_ignored.load(Relaxed),
     })
+}
+
+pub fn get_online_players(_: common::EmptyRequest) -> CallResult<OnlinePlayers> {
+    let players = crate::server()?.get_all_players();
+    Ok(OnlinePlayers {
+        players: players
+            .iter()
+            .map(|player| {
+                let entity = player.get_entity();
+                OnlinePlayer {
+                    uuid: Some(player.gameprofile.id.into()),
+                    world: Some(entity.world.load().uuid.into()),
+                    position: Some(vector(entity.pos.load())),
+                    op: is_operator(player),
+                }
+            })
+            .collect(),
+    })
+}
+
+fn is_operator(player: &Player) -> bool {
+    player.permission_lvl.load() > PermissionLvl::Zero
 }
 
 fn respawn_point(player: &Player) -> Option<RespawnPoint> {

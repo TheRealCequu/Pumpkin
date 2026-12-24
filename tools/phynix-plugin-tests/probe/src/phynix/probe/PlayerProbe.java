@@ -68,6 +68,9 @@ final class PlayerProbe {
             state.put("viewDistance", player.getClientViewDistance());
             return state;
         });
+        // The names of those that a selector of the console finds.
+        actions.put("select", call -> Bukkit.selectEntities(Bukkit.getConsoleSender(), call.word(0)).stream()
+            .map(found -> found.getName()).sorted().toList());
         actions.put("permission", call -> call.player(0).hasPermission(call.word(1)));
         // PLAYER and permissions, which come on top of those of other plugins.
         actions.put("grant", call -> {

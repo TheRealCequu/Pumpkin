@@ -52,14 +52,19 @@ import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.storage.LevelData.RespawnData;
 import org.bukkit.Bukkit;
 import org.bukkit.craftbukkit.CraftWorld;
+import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.craftbukkit.persistence.CraftPersistentDataContainer;
 import org.patchbukkit.bootstrap.HeadlessPaperServer;
 import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
+import org.patchbukkit.bridge.NativeCall;
 import org.patchbukkit.inventory.Mirrors;
 import org.patchbukkit.inventory.Screens;
+import patchbukkit.common.EmptyRequest;
 import patchbukkit.player.ClientOptions;
+import patchbukkit.player.OnlinePlayer;
 import patchbukkit.player.PlayerAbilities;
 import patchbukkit.player.PlayerCalls;
 import patchbukkit.player.PlayerProfile;
@@ -88,6 +93,9 @@ public final class ShadowPlayers {
     private static final VarHandle PLAYED_BEFORE = field(CraftPlayer.class, "hasPlayedBefore", boolean.class);
     private static final VarHandle FIRST_PLAYED = field(CraftPlayer.class, "firstPlayed", long.class);
     private static final VarHandle LAST_PLAYED = field(CraftPlayer.class, "lastPlayed", long.class);
+    /** Without the hook of its getter, which asks the server for everything that is saved. */
+    private static final VarHandle PERSISTENT_DATA =
+        field(CraftEntity.class, "persistentDataContainer", CraftPersistentDataContainer.class);
 
     /** Between the login event and the join event. */
     private static final Map<UUID, ServerPlayer> LOGGING_IN = new ConcurrentHashMap<>();
@@ -167,6 +175,7 @@ public final class ShadowPlayers {
     public static void leave(UUID id) {
         ServerPlayer player = ONLINE.get(id);
         if (player == null) return;
+        ShadowEntities.refresh(player, true);
         Screens.leave(player);
         storeData(player);
         ONLINE.remove(id);
@@ -202,11 +211,41 @@ public final class ShadowPlayers {
 
     /** Keeps the lists of the worlds right, and forgets who never joined. */
     public static void tick() {
-        for (ServerPlayer player : ONLINE.values()) {
-            if (refresh(player)) storeData(player);
+        for (OnlinePlayer online : PlayerCalls.getOnlinePlayers(EmptyRequest.getDefaultInstance()).getPlayersList()) {
+            ServerPlayer player = ONLINE.get(BridgeUtils.convertUuid(online.getUuid()));
+            if (player == null) continue;
+            follow(player, online);
+            storeData(player);
         }
         for (Map.Entry<UUID, ServerPlayer> entry : LOGGING_IN.entrySet()) {
             if (!refresh(entry.getValue()) && LOGGING_IN.remove(entry.getKey(), entry.getValue())) discard(entry.getValue());
+        }
+    }
+
+    /** What has to be right without a plugin that asks. The rest is only copied when it is read. */
+    private static void follow(ServerPlayer player, OnlinePlayer online) {
+        ServerLevel level = ((CraftWorld) Convert.world(online.getWorld())).getHandle();
+        if (LISTED_IN.get(player.getUUID()) != level || OPERATORS.contains(player.getUUID()) != online.getOp()) {
+            channel(player).version = -1;
+            refresh(player);
+            return;
+        }
+        PatchBukkitVirtualChannel channel = channel(player);
+        channel.state.lock();
+        try {
+            var position = online.getPosition();
+            player.setPosRaw(position.getX(), position.getY(), position.getZ());
+            player.setBoundingBox(player.getBoundingBoxAt(position.getX(), position.getY(), position.getZ()));
+        } finally {
+            unlock(player);
+        }
+    }
+
+    /** Before something reads the players themselves and not Bukkit's side of them. */
+    public static void refreshAll(boolean data) {
+        for (ServerPlayer player : ONLINE.values()) {
+            refresh(player);
+            if (data) ShadowEntities.refresh(player, true);
         }
     }
 
@@ -222,7 +261,7 @@ public final class ShadowPlayers {
     /** Gives the server what plugins changed in the persistent data of the player. */
     public static void storeData(ServerPlayer player) {
         PatchBukkitVirtualChannel channel = channel(player);
-        CompoundTag data = player.getBukkitEntity().getPersistentDataContainer().toTagCompound();
+        CompoundTag data = ((CraftPersistentDataContainer) PERSISTENT_DATA.get(player.getBukkitEntity())).toTagCompound();
         if (data.equals(channel.data)) return;
         // Other plugins of the server write to the same data.
         CompoundTag set = data.copy();
@@ -333,9 +372,13 @@ public final class ShadowPlayers {
      * server in between, it may wait for another thread that needs the player.
      */
     public static void lock(ServerPlayer player) {
-        channel(player).state.lock();
+        PatchBukkitVirtualChannel channel = channel(player);
+        channel.state.lock();
         try {
+            channel.version = -1;
             copy(player);
+            // The change may fail and stay in the copy.
+            channel.version = -1;
         } catch (Throwable t) {
             unlock(player);
             throw t;
@@ -366,12 +409,18 @@ public final class ShadowPlayers {
     private static boolean copy(ServerPlayer player) {
         UUID id = player.getUUID();
         if (ONLINE.get(id) != player && LOGGING_IN.get(id) != player) return false;
+        PatchBukkitVirtualChannel channel = channel(player);
+        // Other threads do not see when something changes, so they always ask.
+        boolean known = Bukkit.isPrimaryThread();
+        long version = NativeCall.version();
+        if (known && channel.version == version) return true;
         boolean operatorChanged;
-        channel(player).state.lock();
+        channel.state.lock();
         try {
             PlayerState state = PlayerCalls.getPlayerState(BridgeUtils.convertUuid(id));
             if (!state.getOnline()) return false;
             operatorChanged = ShadowEntities.loading(() -> apply(player, state));
+            channel.version = known ? version : -1;
         } finally {
             unlock(player);
         }
