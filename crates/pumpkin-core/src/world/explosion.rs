@@ -759,12 +759,8 @@ impl<'a> Explosion<'a> {
 
         for entity_base in entities {
             let entity = entity_base.get_entity();
-            if entity_base.ignore_explosion(self, world) {
-                continue;
-            }
-
-            // Skip spectators (no damage, no knockback)
-            if entity_base.is_spectator() {
+            // Spectators get no damage and no knockback.
+            if entity_base.ignore_explosion(self, world) || entity_base.is_spectator() {
                 continue;
             }
 
