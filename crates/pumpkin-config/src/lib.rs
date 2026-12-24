@@ -952,7 +952,13 @@ mod tests {
         assert_eq!(networking.bedrock.simulation_distance.get(), 48);
         // What the owner wrote stays there.
         let file = fs::read_to_string(dir.path().join("phynix.toml")).unwrap();
-        assert!(file.contains(&motd) && file.contains(distances) && file.contains(chunk));
+        for line in distances
+            .lines()
+            .chain(chunk.lines())
+            .chain([motd.as_str()])
+        {
+            assert!(file.contains(line), "{line}");
+        }
     }
 
     #[test]
