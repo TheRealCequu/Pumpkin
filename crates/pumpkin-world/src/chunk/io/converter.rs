@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
 use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
 use thiserror::Error;
-use tracing::warn;
+use tracing::{error, warn};
 
 use crate::chunk::{
     ChunkData, ChunkEntityData, ChunkParsingError, ChunkReadingError, ChunkWritingError,
@@ -16,7 +15,7 @@ use crate::chunk::{
         linear::LinearV2File,
         pump::{PUMP_CHUNK_MAGIC, PumpFile},
     },
-    io::RegionFile,
+    io::{RegionFile, damaged_path, open_region},
 };
 
 #[derive(Error, Debug)]
@@ -80,18 +79,6 @@ struct Transcoded {
     example: Option<(Vector2<i32>, ChunkReadingError)>,
 }
 
-/// Whether only this chunk is lost. The disk may still give the others after any other error, and
-/// a version that can't be read must stay as it is.
-fn is_damage(error: &ChunkReadingError) -> bool {
-    use std::io::ErrorKind::{InvalidData, NotFound, UnexpectedEof};
-    match error {
-        ChunkReadingError::IoError(error) => {
-            matches!(error.kind(), InvalidData | NotFound | UnexpectedEof)
-        }
-        error => !error.is_unsupported_version(),
-    }
-}
-
 const fn chunk_position(region: Vector2<i32>, index: usize) -> Vector2<i32> {
     Vector2::new(
         region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
@@ -109,7 +96,7 @@ fn sort_out_damaged<T>(
     for (index, chunk) in chunks {
         match chunk {
             Ok(chunk) => readable.push((index, chunk)),
-            Err(ChunkConversionError::Read(error)) if is_damage(&error) => {
+            Err(ChunkConversionError::Read(error)) if error.is_damage() => {
                 result.damaged += 1;
                 result
                     .example
@@ -253,11 +240,11 @@ fn convert_into_dst<Dst: RegionFile>(
         _ => true,
     };
 
-    let mut dst = Dst::open(dst_path, region)?;
+    let mut dst = open_region::<Dst>(dst_path, region)?;
     let mut external_files = Vec::new();
     let result = match src_format {
         RegionFormat::Anvil => {
-            let src = AnvilRegion::open(src_path, region)?;
+            let src = open_region::<AnvilRegion>(src_path, region)?;
             if remove_source {
                 external_files = src.external_chunk_paths();
             }
@@ -271,7 +258,7 @@ fn convert_into_dst<Dst: RegionFile>(
             )?
         }
         RegionFormat::Linear => {
-            let src = LinearV2File::open(src_path, region)?;
+            let src = open_region::<LinearV2File>(src_path, region)?;
             transcode_chunks(
                 &src,
                 &mut dst,
@@ -282,7 +269,7 @@ fn convert_into_dst<Dst: RegionFile>(
             )?
         }
         RegionFormat::Pump => {
-            let src = PumpFile::open(src_path, region)?;
+            let src = open_region::<PumpFile>(src_path, region)?;
             transcode_chunks(
                 &src,
                 &mut dst,
@@ -306,16 +293,16 @@ fn convert_into_dst<Dst: RegionFile>(
         );
     }
     if remove_source && result.damaged > 0 {
-        let seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let mut kept = src_path.as_os_str().to_owned();
-        kept.push(format!(".damaged_{seconds}"));
+        let kept = damaged_path(src_path);
         std::fs::rename(src_path, &kept)?;
         warn!("The old file was kept as {}", kept.display());
     } else if remove_source {
-        std::fs::remove_file(src_path)?;
+        // Opening it renamed the file if it was no region.
+        if let Err(err) = std::fs::remove_file(src_path)
+            && err.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(err.into());
+        }
         for external in external_files {
             if let Err(err) = std::fs::remove_file(&external)
                 && err.kind() != std::io::ErrorKind::NotFound
@@ -380,39 +367,55 @@ fn is_legacy_pump_chunk(payload: &[u8]) -> bool {
         && payload.get(4).is_some_and(|&v| v < PUMP_CHUNK_VERSION)
 }
 
+/// Upgrades the chunks of older versions. What can't be read stays as it is, so that one damaged
+/// file doesn't keep the server from starting.
 fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
-    let mut file = PumpFile::open(path, region)?;
-    let mut raw_chunks = Vec::new();
-    for index in 0..CHUNK_COUNT {
-        if let Some(raw) = file.read_chunk(index)? {
-            raw_chunks.push((index, raw));
+    let mut file = match open_region::<PumpFile>(path, region) {
+        Ok(file) => file,
+        Err(err) => {
+            error!("Failed to open region file {}: {err}", path.display());
+            return Ok(0);
         }
-    }
+    };
 
-    let upgraded: Result<Vec<Option<(usize, Bytes)>>, ChunkConversionError> = raw_chunks
-        .into_par_iter()
-        .map(|(index, raw)| {
-            let payload = PumpFile::decode_chunk(raw)?;
-            if !is_legacy_pump_chunk(&payload) {
-                return Ok(None);
-            }
-            let chunk_pos = Vector2::new(
-                region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
-                region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
-            );
-            let pump_bytes = ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_pos)
+    let upgrade = |index| {
+        let Some(raw) = file.read_chunk(index)? else {
+            return Ok(None);
+        };
+        let payload = PumpFile::decode_chunk(raw)?;
+        if !is_legacy_pump_chunk(&payload) {
+            return Ok(None);
+        }
+        let pump_bytes =
+            ChunkData::upgrade_pump_chunk_bytes(&payload, chunk_position(region, index))
                 .map_err(ChunkReadingError::ParsingError)?;
-            let encoded = PumpFile::encode_chunk(pump_bytes, &())?;
-            Ok(Some((index, encoded)))
+        let encoded = PumpFile::encode_chunk(pump_bytes, &())?;
+        Ok::<_, ChunkConversionError>(Some((index, encoded)))
+    };
+    let upgraded: Vec<(usize, Bytes)> = (0..CHUNK_COUNT)
+        .into_par_iter()
+        .filter_map(|index| {
+            upgrade(index).unwrap_or_else(|err| {
+                let chunk = chunk_position(region, index);
+                error!(
+                    "Chunk {} {} in {} was left as it is: {err}",
+                    chunk.x,
+                    chunk.y,
+                    path.display()
+                );
+                None
+            })
         })
         .collect();
-    let upgraded: Vec<(usize, Bytes)> = upgraded?.into_iter().flatten().collect();
     let count = upgraded.len();
     for (index, chunk) in upgraded {
         file.stage_chunk(index, chunk);
     }
     if file.has_staged() {
-        file.flush(true).map_err(ChunkWritingError::IoError)?;
+        file.flush(true).map_err(|err| {
+            error!("Failed to write region file {}: {err}", path.display());
+            ChunkWritingError::IoError(err)
+        })?;
     }
     Ok(count)
 }
@@ -647,6 +650,7 @@ pub fn convert_folder(
             .into_par_iter()
             .map(|(path, region, src_format)| {
                 convert_region(&path, src_format, region, target, remove_source)
+                    .inspect_err(|err| error!("Failed to convert {}: {err}", path.display()))
             })
             .collect();
         let counts = results?;
@@ -1000,26 +1004,14 @@ mod tests {
         assert!(mca_path.exists());
     }
 
-    #[test]
-    fn upgrades_legacy_pchk_v2_chunks_to_v4() {
+    /// A chunk with a log, two ticks and an older version of the format.
+    fn legacy_chunk(chunk_pos: Vector2<i32>) -> Vec<u8> {
         use crate::chunk::{
             format::anvil::WORLD_DATA_VERSION,
             palette::{BiomePalette, BlockPalette},
         };
         use bytes::BufMut;
         use pumpkin_data::{Block, biome::Biome, fluid::Fluid};
-
-        let dir = TempDir::new().unwrap();
-        let region_dir = dir
-            .path()
-            .join("dimensions")
-            .join("minecraft")
-            .join("overworld")
-            .join("region");
-        std::fs::create_dir_all(&region_dir).unwrap();
-        let region_coords = Vector2::new(0, 0);
-        let chunk_pos = Vector2::new(1, 2);
-        let chunk_index = 2 * REGION_SIZE + 1;
 
         let mut legacy_payload = Vec::new();
         legacy_payload.extend_from_slice(&PUMP_CHUNK_MAGIC);
@@ -1057,6 +1049,26 @@ mod tests {
         legacy_payload.put_u16(Fluid::WATER.id);
         // 0 block entities
         legacy_payload.put_u32(0);
+        legacy_payload
+    }
+
+    #[test]
+    fn upgrades_legacy_pchk_v2_chunks_to_v4() {
+        use pumpkin_data::{Block, biome::Biome};
+
+        let dir = TempDir::new().unwrap();
+        let region_dir = dir
+            .path()
+            .join("dimensions")
+            .join("minecraft")
+            .join("overworld")
+            .join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let region_coords = Vector2::new(0, 0);
+        let chunk_pos = Vector2::new(1, 2);
+        let chunk_index = 2 * REGION_SIZE + 1;
+
+        let legacy_payload = legacy_chunk(chunk_pos);
 
         let pump_path = region_dir.join(PumpFile::file_name(region_coords));
         let mut pump = PumpFile::open(&pump_path, region_coords).unwrap();
@@ -1093,5 +1105,44 @@ mod tests {
         // Second run is a no-op.
         let second = upgrade_pump_world(dir.path()).unwrap();
         assert_eq!(second, ConversionStats::default());
+    }
+
+    #[test]
+    fn damaged_pump_files_do_not_stop_the_upgrade() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("region");
+        std::fs::create_dir_all(&folder).unwrap();
+        let region = Vector2::new(0, 0);
+        let path = folder.join("r.0.0.pump");
+        let mut file = PumpFile::open(&path, region).unwrap();
+        file.stage_chunk(0, PumpFile::encode_chunk(vec![7; 500].into(), &()).unwrap());
+        let legacy = legacy_chunk(Vector2::new(1, 2)).into();
+        file.stage_chunk(
+            2 * REGION_SIZE + 1,
+            PumpFile::encode_chunk(legacy, &()).unwrap(),
+        );
+        file.flush(true).unwrap();
+        drop(file);
+        let mut bytes = std::fs::read(&path).unwrap();
+        // The checksum of the first chunk.
+        bytes[33 * 256 + 6] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
+        // The disk was full before the header could be written.
+        let headless = vec![0; 40 * 256];
+        std::fs::write(folder.join("r.1.0.pump"), &headless).unwrap();
+
+        let stats = upgrade_pump_world(dir.path()).unwrap();
+        assert_eq!(stats.chunks_converted, 1);
+        convert_folder(&folder, &ChunkConfig::Pump, true).unwrap();
+
+        let file = PumpFile::open(&path, region).unwrap();
+        assert!(PumpFile::decode_chunk(file.read_chunk(0).unwrap().unwrap()).is_err());
+        let kept: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.to_string_lossy().contains("r.1.0.pump.damaged_"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(std::fs::read(&kept[0]).unwrap(), headless);
     }
 }

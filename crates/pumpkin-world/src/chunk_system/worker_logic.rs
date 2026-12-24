@@ -28,7 +28,8 @@ pub enum RecvChunk {
         stage: StagedChunkEnum,
         error: String,
     },
-    UnsupportedVersion {
+    /// The stored chunk can't be read now, but it must not be replaced.
+    Refused {
         pos: ChunkPos,
         error: String,
     },
@@ -200,11 +201,11 @@ pub async fn io_read_work(
                         break;
                     }
                 }
-                LoadedData::Error((pos, err)) if err.is_unsupported_version() => {
+                LoadedData::Error((pos, err)) if !err.is_damage() => {
                     if send
                         .send((
                             pos,
-                            RecvChunk::UnsupportedVersion {
+                            RecvChunk::Refused {
                                 pos,
                                 error: err.to_string(),
                             },

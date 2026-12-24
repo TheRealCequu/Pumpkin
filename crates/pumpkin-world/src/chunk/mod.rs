@@ -57,6 +57,26 @@ impl ChunkReadingError {
             )
         )
     }
+
+    /// The chunk itself is fine and can be read once the biome is registered.
+    #[must_use]
+    pub const fn is_missing_biome(&self) -> bool {
+        matches!(
+            self,
+            Self::ParsingError(ChunkParsingError::MissingCustomBiome(_))
+        )
+    }
+
+    /// The stored bytes can't be read by any attempt. After another error, such as a failing disk,
+    /// the chunk may still be fine.
+    #[must_use]
+    pub fn is_damage(&self) -> bool {
+        use std::io::ErrorKind::{InvalidData, NotFound, UnexpectedEof};
+        match self {
+            Self::IoError(error) => matches!(error.kind(), InvalidData | NotFound | UnexpectedEof),
+            error => !error.is_unsupported_version(),
+        }
+    }
 }
 
 #[derive(Error, Debug)]
