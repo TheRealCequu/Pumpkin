@@ -98,7 +98,7 @@ impl PlayerDataStorage {
         if !self.is_save_enabled() {
             return Ok(None);
         }
-        Ok(player_stats::load(&self.stats_path(uuid))?)
+        Ok(player_stats::load(&self.stats_path(uuid))?.map(|(statistics, _)| statistics))
     }
 
     /// Next to the folder with the players, like vanilla has it.
@@ -143,7 +143,13 @@ impl PlayerDataStorage {
                         .child_tags
                         .values()
                         .any(|tag| matches!(tag, NbtTag::Compound(_)));
-                    if !is_newer && let Some(file) = self.load_statistics(uuid)? {
+                    if !is_newer
+                        && let Some((file, is_joined)) = player_stats::load(&self.stats_path(uuid))?
+                    {
+                        if is_joined {
+                            // The save of the player failed after that of the file.
+                            statistics.child_tags.clear();
+                        }
                         statistics.merge(&file);
                     }
                     if !statistics.is_empty() {
@@ -316,7 +322,7 @@ mod tests {
         assert!(!file.exists());
 
         fs::create_dir(file.parent().unwrap()).unwrap();
-        let vanilla = r#"{"stats":{"minecraft:mined":{"minecraft:stone":7}},"DataVersion":5141}"#;
+        let vanilla = r#"{"stats":{"minecraft:mined":{"minecraft:stone":7}},"DataVersion":5141,"phynix:joined":true}"#;
         fs::write(&file, vanilla).unwrap();
         let (_, player) = storage.load_player_data(&id).unwrap();
         fs::remove_file(&file).unwrap();
@@ -330,6 +336,36 @@ mod tests {
         let kept = fs::read_dir(file.parent().unwrap()).unwrap().next();
         let kept = fs::read(kept.unwrap().unwrap().path()).unwrap();
         assert_eq!(kept, &vanilla.as_bytes()[..20]);
+    }
+
+    #[test]
+    fn statistics_of_an_older_version_are_joined_once() {
+        let world = tempfile::tempdir().unwrap();
+        let storage = PlayerDataStorage::new(world.path().join("data"), true);
+        let id = Uuid::nil();
+        let mut statistics = NbtCompound::new();
+        statistics.put_int("8:12", 5);
+        let mut old = NbtCompound::new();
+        old.put_compound("Statistics", statistics);
+        storage.save_player_data(&id, NbtCompound::new()).unwrap();
+        let bytes = pumpkin_nbt::nbt_compress::write_gzip_compound_tag_to_bytes(old).unwrap();
+        fs::write(storage.get_player_data_path(&id), bytes).unwrap();
+
+        let file = world.path().join("stats").join(format!("{id}.json"));
+        fs::create_dir(file.parent().unwrap()).unwrap();
+        let vanilla = r#"{"stats":{"minecraft:mined":{"minecraft:stone":7}}}"#;
+        fs::write(&file, vanilla).unwrap();
+        let load = || {
+            let (_, player) = storage.load_player_data(&id).unwrap();
+            player.get_compound("Statistics").cloned().unwrap()
+        };
+        let both = load();
+        assert!(both.has("8:12") && both.has("minecraft:mined"));
+
+        // The server wrote the file, but was killed before it wrote the player.
+        super::player_stats::save(&file, &both).unwrap();
+        let again = load();
+        assert!(!again.has("8:12") && again.has("minecraft:mined"));
     }
 
     #[test]

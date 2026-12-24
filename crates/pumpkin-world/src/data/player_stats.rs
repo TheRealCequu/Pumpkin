@@ -13,17 +13,21 @@ use crate::chunk::io::write_file_atomically;
 /// What the statistics are called while they are part of the data of a player.
 pub const PLAYER_STATISTICS: &str = "Statistics";
 
+/// In the file, says that the numbers older versions of this server kept with the player are in it.
+const IS_JOINED: &str = "phynix:joined";
+
 /// The statistics in the file of vanilla, as categories with a number per name.
 ///
-/// `None` when there is no such file, or when it was damaged and had to be put aside.
-pub(super) fn load(path: &Path) -> io::Result<Option<NbtCompound>> {
+/// `None` when there is no such file, or when it was damaged and had to be put aside. The flag says
+/// whether this server wrote it.
+pub(super) fn load(path: &Path) -> io::Result<Option<(NbtCompound, bool)>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     if let Ok(Value::Object(file)) = serde_json::from_slice(&bytes) {
-        return Ok(Some(decode(&file)));
+        return Ok(Some((decode(&file), file.contains_key(IS_JOINED))));
     }
     let kept = path.with_extension(format!("json_corrupted_{}", seconds_now()));
     fs::rename(path, &kept)?;
@@ -62,6 +66,6 @@ pub(super) fn save(path: &Path, statistics: &NbtCompound) -> io::Result<()> {
             .filter_map(|(name, value)| Some((name.to_string(), json!(value.extract_int()?))));
         stats.insert(category.to_string(), Value::Object(numbers.collect()));
     }
-    let file = json!({ "stats": stats, "DataVersion": WORLD_VERSION });
+    let file = json!({ "stats": stats, "DataVersion": WORLD_VERSION, IS_JOINED: true });
     write_file_atomically(path, file.to_string().as_bytes(), true)
 }
