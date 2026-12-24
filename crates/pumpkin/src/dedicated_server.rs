@@ -13,7 +13,8 @@ use pumpkin::{
 };
 use pumpkin_config::{LoadConfiguration, PumpkinConfig};
 use pumpkin_core::{
-    PumpkinServer, SERVER_EXIT_CODE, data::VanillaData, plugin::loader::PluginLoader,
+    PumpkinServer, SERVER_EXIT_CODE, console_output, data::VanillaData,
+    plugin::loader::PluginLoader,
 };
 #[cfg(feature = "java-plugins")]
 use pumpkin_core::{STOP_INTERRUPT, console};
@@ -299,6 +300,7 @@ pub async fn run(options: DedicatedServerOptions) {
         })
         .await;
 
+    console_output::stop_using_printer();
     say(text("The server has stopped."));
 
     exit(SERVER_EXIT_CODE.load(Ordering::Acquire));
@@ -358,6 +360,7 @@ fn refuse(message: &str) -> ! {
 }
 
 fn fail(message: String) -> ! {
+    console_output::stop_using_printer();
     tracing::error!(
         "{}",
         TextComponent::text(message).embers().to_pretty_console()
