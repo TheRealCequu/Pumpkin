@@ -10,6 +10,7 @@ use super::{
 };
 use crate::chunk::io::Dirtiable;
 use crate::level::{Level, LoadedChunkChange, SyncChunk};
+use crate::thread_priority::give_way_to_ticks;
 use dashmap::DashMap;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_util::math::vector2::Vector2;
@@ -159,6 +160,7 @@ impl GenerationSchedule {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(gen_threads)
                 .thread_name(|i| format!("ChunkGen-{i}"))
+                .start_handler(|_| give_way_to_ticks())
                 .build()
                 .expect("Failed to build Chunk Generation ThreadPool"),
         );

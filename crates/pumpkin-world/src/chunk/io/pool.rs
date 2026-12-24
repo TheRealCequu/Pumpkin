@@ -17,6 +17,8 @@ use std::sync::OnceLock;
 use rayon::ThreadPool;
 use tracing::warn;
 
+use crate::thread_priority::give_way_to_ticks;
+
 /// Fewest `ChunkIO` threads by default, for machines with few cores.
 const MIN_IO_THREADS: usize = 16;
 
@@ -53,6 +55,7 @@ fn build_io_pool(threads: usize) -> Option<ThreadPool> {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .thread_name(|i| format!("ChunkIO-{i}"))
+        .start_handler(|_| give_way_to_ticks())
         .build()
         .inspect_err(|err| warn!("Chunk IO pool failed to start, using the global pool: {err}"))
         .ok()
