@@ -2431,8 +2431,11 @@ mod tests {
         let far = Vector3::new(100.0, 3.0, 0.0);
         for (jump, moves) in [(Vector3::default(), TICKS / 2), (far, TICKS / 2)] {
             entity.set_pos(entity.pos.load() + jump);
-            for _ in 0..TICKS {
-                entity.set_pos(entity.pos.load() + step);
+            for tick in 0..TICKS {
+                // Stops in the end, and the viewer has to see exactly where.
+                if tick < TICKS - 2 {
+                    entity.set_pos(entity.pos.load() + step);
+                }
                 tracked.send_changes(&world);
             }
             viewer.try_send_client_packet(&CKeepAlive::new(1));
@@ -2458,9 +2461,8 @@ mod tests {
                 }
             }
             assert_eq!(got, moves);
-            // The last tick may be one that sends nothing.
-            let behind = (entity.pos.load() - seen).length_squared().sqrt();
-            assert!(behind < step.length_squared().sqrt() + 0.001, "{behind}");
+            let off = (entity.pos.load() - seen).length_squared().sqrt();
+            assert!(off < 0.001, "{off}");
         }
         server.shutdown().await;
         Ok(())
