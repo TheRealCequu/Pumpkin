@@ -929,10 +929,8 @@ impl Server {
                     dimension.clone(),
                     Some(&void),
                 )
-                .map_err(|err| err.to_string())
             } else {
                 Level::from_root_folder(config, path, seed, dimension.clone())
-                    .map_err(|err| err.to_string())
             }
             .map_err(|err| format!("failed to open world storage: {err}"))?;
             if is_new {
