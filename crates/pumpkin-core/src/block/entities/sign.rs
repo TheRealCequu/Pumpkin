@@ -792,11 +792,7 @@ mod tests {
         styled.put_string("text", "stored".into());
         styled.put_bool("bold", true);
         storage.put_compound("line", styled);
-        server
-            .command_storage
-            .lock()
-            .unwrap()
-            .insert("pumpkin:sign".into(), storage);
+        server.command_storage.set("pumpkin:sign", storage);
         let mut front = NbtCompound::new();
         let source = r#"{"nbt":"line","storage":"pumpkin:sign","interpret":true,"italic":true}"#;
         front.put_list(

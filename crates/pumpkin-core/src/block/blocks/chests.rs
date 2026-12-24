@@ -2,9 +2,9 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::block::blocks::weathering_copper;
-use crate::block::entities::BlockEntity;
 use crate::block::entities::chest::ChestBlockEntity;
 use crate::block::entities::jukebox::JukeboxBlockEntity;
+use crate::block::entities::{BlockEntity, can_unlock};
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
 use pumpkin_data::block_transformer::{get_unwaxed, get_waxed};
@@ -229,7 +229,7 @@ impl Drop for LootEventDispatch {
 }
 
 /// Vanilla `RandomizableContainer.unpackLootTable`: fills the chest from its pending loot table once.
-fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Option<&Player>) {
+pub fn unpack_loot_table(world: &World, entity: &dyn BlockEntity, player: Option<&Player>) {
     // Fired before the loot lock -> a handler reading this chest would unpack it again.
     // A cancel still clears the key, the chest just stays empty.
     // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
@@ -266,9 +266,33 @@ fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Optio
     }
 }
 
+/// Without it `Player::open_handled_screen` says that the container is locked.
+fn has_key(player: &Player, container: &dyn BlockEntity) -> bool {
+    container
+        .get_lock()
+        .is_none_or(|lock| can_unlock(&lock, player.inventory.held_item()))
+}
+
+/// The block entity whose items a player wants to see, with its loot unpacked.
+///
+/// Vanilla `RandomizableContainerBlockEntity.canOpen`: spectators can't open one with pending loot.
+pub(crate) fn open_container(
+    args: &GetScreenHandlerFactoryArgs<'_>,
+) -> Option<Arc<dyn BlockEntity>> {
+    let entity = args.world.get_block_entity(args.position)?;
+    if args.player.gamemode.load() != GameMode::Spectator {
+        if has_key(args.player, entity.as_ref()) {
+            unpack_loot_table(args.world, entity.as_ref(), Some(args.player));
+        }
+    } else if entity.has_loot_table() {
+        return None;
+    }
+    Some(entity)
+}
+
 fn generate_chest_loot(
     world: &World,
-    entity: &Arc<dyn BlockEntity>,
+    entity: &dyn BlockEntity,
     player: Option<&Player>,
     loot_key: &str,
     seed: i64,
@@ -303,13 +327,13 @@ pub fn chest_container(
     state_id: BlockStateId,
     entity: &Arc<dyn BlockEntity>,
 ) -> Option<Arc<dyn Inventory>> {
-    unpack_loot_table(world, entity, None);
+    unpack_loot_table(world, entity.as_ref(), None);
     let this = entity.clone().get_container()?;
     let props = ChestLikeProperties::from_state_id(state_id);
     let other = connected_half(world, block, position, props)
         .and_then(|other_pos| world.get_block_entity(&other_pos))
         .and_then(|other| {
-            unpack_loot_table(world, &other, None);
+            unpack_loot_table(world, other.as_ref(), None);
             other.get_container()
         });
     Some(match other {
@@ -336,7 +360,7 @@ fn get_chest_comparator_output(args: &GetComparatorOutputArgs<'_>) -> Option<u8>
     // Vanilla reads every slot through `getItem`, which unpacks pending loot first.
     let second_chest = other_pos.and_then(|other_pos| args.world.get_block_entity(&other_pos));
     for entity in std::iter::once(&first_chest).chain(&second_chest) {
-        unpack_loot_table(args.world, entity, None);
+        unpack_loot_table(args.world, entity.as_ref(), None);
     }
 
     let first_inventory = first_chest.get_inventory()?;
@@ -373,9 +397,14 @@ fn get_chest_screen_handler_factory(
 
     let second = other_pos.and_then(|other_pos| args.world.get_block_entity(&other_pos));
     // Both halves of a double chest are unpacked at once, like vanilla's CompoundContainer.
-    if args.player.gamemode.load() != GameMode::Spectator {
+    if args.player.gamemode.load() != GameMode::Spectator
+        && first_chest
+            .iter()
+            .chain(&second)
+            .all(|entity| has_key(args.player, entity.as_ref()))
+    {
         for entity in first_chest.iter().chain(&second) {
-            unpack_loot_table(args.world, entity, Some(args.player));
+            unpack_loot_table(args.world, entity.as_ref(), Some(args.player));
         }
     }
 
@@ -984,13 +1013,48 @@ impl ChestTypeExt for ChestType {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support;
+    use crate::world::explosion::{BlockInteraction, Explosion};
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::item::Item;
     use pumpkin_inventory::player::player_screen_handler::PlayerScreenHandler;
+    use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_protocol::codec::{item_stack_seralizer::OptionalItemStackHash, var_int::VarInt};
     use pumpkin_protocol::java::server::play::{SClickSlot, SlotActionType};
+    use pumpkin_util::math::boundingbox::BoundingBox;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::chunk::ChunkData;
+
+    #[tokio::test]
+    async fn an_unopened_loot_chest_drops_its_loot() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        for (x, explode) in [(8, false), (24, true)] {
+            let pos = BlockPos::new(x, 64, 8);
+            world.level.loaded_chunks.insert(
+                pos.chunk_position(),
+                ChunkData::empty_sync(pos.chunk_position().x, 0),
+            );
+            world.set_block_state(&pos, Block::CHEST.default_state.id, BlockFlags::NOTIFY_ALL);
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("LootTable", "minecraft:chests/simple_dungeon".into());
+            world.add_block_entity(Arc::new(ChestBlockEntity::from_nbt(&nbt, pos)));
+            if explode {
+                Explosion::new(4.0, pos.to_centered_f64(), BlockInteraction::Destroy)
+                    .explode(&world);
+            } else {
+                world.break_block(&pos, None, BlockFlags::NOTIFY_ALL);
+            }
+            assert!(world.get_block_state(&pos).is_air());
+            let around = BoundingBox::from_block(&pos).expand(4.0, 4.0, 4.0);
+            let drops = world.get_entities_at_box(&around);
+            let loot = drops.iter().filter_map(|drop| drop.get_item_entity());
+            let loot =
+                loot.filter(|drop| drop.get_item_stack().lock().unwrap().item.id != Item::CHEST.id);
+            assert!(loot.count() > 0, "explode: {explode}");
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_open_chest_stays_out_of_reach_after_a_teleport()

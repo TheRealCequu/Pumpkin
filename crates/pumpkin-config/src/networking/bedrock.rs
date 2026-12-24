@@ -158,7 +158,8 @@ pub struct BedrockConfig {
     #[toml(default = Self::default().enabled)]
     #[setting(restart)]
     pub enabled: bool,
-    /// Only lets Bedrock players in who are logged in to Xbox Live.
+    /// Only lets Bedrock players in who are logged in to Xbox Live. Without it they get other ids,
+    /// so they lose their inventory and their rights when you change this.
     #[toml(default = Self::default().online_mode)]
     #[setting(restart)]
     pub online_mode: bool,

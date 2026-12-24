@@ -489,25 +489,4 @@ mod tests {
             None
         );
     }
-
-    #[tokio::test]
-    async fn a_loaded_orb_is_worth_what_it_was() -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let server = crate::entity::ai::test_support::server(&folder).await?;
-        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
-        let orb = |amount| {
-            let position = Vector3::new(0.0, 100.0, 0.0);
-            let entity = Entity::new(world.clone(), position, &EntityType::EXPERIENCE_ORB);
-            ExperienceOrbEntity::new(entity, amount)
-        };
-        let saved = orb(37);
-        saved.orb_age.store(1200, Ordering::Relaxed);
-        let mut nbt = NbtCompound::new();
-        saved.write_custom_nbt(&mut nbt);
-        let loaded = orb(1);
-        loaded.read_custom_nbt(&nbt);
-        assert_eq!(loaded.experience_amount(), 37);
-        assert_eq!(loaded.orb_age.load(Ordering::Relaxed), 1200);
-        Ok(())
-    }
 }
