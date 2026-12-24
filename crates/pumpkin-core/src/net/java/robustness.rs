@@ -65,7 +65,7 @@ use crate::{
             player_kick::PlayerKickEvent, player_login::PlayerLoginEvent,
             player_tab_complete::PlayerTabCompleteEvent,
         },
-        server::packet::PacketReceivedEvent,
+        server::{packet::PacketReceivedEvent, server_load::ServerLoadEvent},
     },
     serve_java_connection,
     server::Server,
@@ -646,6 +646,37 @@ async fn a_plugin_that_hangs_on_a_kick_does_not_keep_the_server_from_stopping() 
     };
     tokio::time::timeout(LIMIT, stopping.shutdown(&TaskTracker::new())).await?;
     assert!(player.client.closed());
+    Ok(())
+}
+
+struct HangOnLoad;
+
+impl EventRwHandler<ServerLoadEvent> for HangOnLoad {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a mut ServerLoadEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(std::future::pending())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_can_be_stopped_while_a_plugin_hangs_in_its_start() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(HangOnLoad), EventPriority::Normal, None);
+    let starting = PumpkinServer {
+        server: server.clone(),
+        tcp_listener: None,
+        nethernet_listener: None,
+        ice_socket: None,
+        standalone: false,
+    };
+    server.stop();
+    tokio::time::timeout(LIMIT, starting.start()).await?;
     Ok(())
 }
 
