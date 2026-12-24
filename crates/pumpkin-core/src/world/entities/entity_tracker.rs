@@ -1684,17 +1684,26 @@ impl TrackedEntity {
         client.pending_actor_removals().remove(&self.entity_id);
         let current = world.entity_tracker.get_tracked_entity(self.entity_id);
         let tracker = current.as_deref().unwrap_or(self);
-        let viewer = tracker
-            .seen_by
+        let viewer = tracker.viewer(player);
+        drop(transition);
+        if let Some(viewer) = viewer {
+            tracker.send_pairing(&viewer);
+        }
+    }
+
+    fn viewer(&self, player: &Player) -> Option<Arc<TrackingViewer>> {
+        self.seen_by
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&player.gameprofile.id)
-            .cloned();
-        drop(transition);
-        if let Some(viewer) = viewer
-            && std::ptr::eq(viewer.player.as_ref(), player)
-        {
-            tracker.send_pairing(&viewer);
+            .filter(|viewer| std::ptr::eq(viewer.player.as_ref(), player))
+            .cloned()
+    }
+
+    /// Shows the entity to a viewer whose client has removed it by itself.
+    pub(crate) fn show_again(&self, player: &Player) {
+        if let Some(viewer) = self.viewer(player) {
+            self.send_pairing(&viewer);
         }
     }
 
@@ -2412,6 +2421,33 @@ mod tests {
             .entity_tracker
             .get_tracked_entity(mob.get_entity().entity_id)
             .ok_or_else(|| "Expected a tracker for the mob".into())
+    }
+
+    #[tokio::test]
+    async fn a_fish_that_a_plugin_keeps_from_the_bucket_is_shown_again() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, peer) = java_sound_recipient(&server, &world, "Viewer")?;
+        let pos = viewer.get_entity().pos.load();
+        let cod = crate::entity::r#type::from_type(&EntityType::COD, pos, &world, Uuid::new_v4());
+        assert!(world.add_entity_silent(cod.clone()));
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(cod.get_entity().entity_id)
+            .ok_or("Expected a tracker for the fish")?;
+        tracked.add_pairing(&viewer);
+        viewer.undo_interaction(cod.as_ref(), &ItemStack::new(1, &Item::WATER_BUCKET));
+        viewer.try_send_client_packet(&CKeepAlive::new(1));
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let version = CURRENT_MC_VERSION;
+        let packets =
+            test_support::read_java_packets_through_marker(&mut decoder, version, 1).await?;
+        let spawns = packets
+            .iter()
+            .filter(|packet| packet.id == CSpawnEntity::to_id(version));
+        assert_eq!(spawns.count(), 2);
+        Ok(())
     }
 
     /// Follows a player like a client does: relative moves add up, a sync replaces the position.

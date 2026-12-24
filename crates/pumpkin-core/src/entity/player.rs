@@ -2647,7 +2647,7 @@ impl Player {
                 .entity_tracker
                 .get_tracked_entity(entity.entity_id)
             {
-                tracked.add_pairing(self);
+                tracked.show_again(self);
             }
             return;
         }
