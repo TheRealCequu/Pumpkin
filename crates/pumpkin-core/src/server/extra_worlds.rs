@@ -141,6 +141,11 @@ impl Server {
                 config.spawn_world
             );
         }
+        for entry in &config.void_worlds {
+            if !self.is_there(entry) {
+                warn!("world.void_worlds: there is no world called {entry:?}");
+            }
+        }
     }
 
     /// The world of `world.spawn_world`, if it is loaded.
@@ -176,16 +181,47 @@ impl Server {
         })
     }
 
-    /// Whether `world.void_worlds` names the world in this folder. The Nether and the End of the
-    /// main world go by their own names.
+    /// Whether `world.void_worlds` names the world in this folder.
     pub(super) fn is_void_world(&self, path: &Path, dimension: &Dimension) -> bool {
+        let entries = &self.advanced_config.world.void_worlds;
+        entries
+            .iter()
+            .any(|entry| self.is_meant(entry, path, dimension))
+    }
+
+    /// Whether an entry of `world.void_worlds` means the world in this folder, in upper or lower
+    /// case. The Nether and the End of the main world go by their own names.
+    fn is_meant(&self, entry: &str, path: &Path, dimension: &Dimension) -> bool {
         let main = self.basic_config.get_world_path();
-        self.advanced_config.world.void_worlds.iter().any(|entry| {
-            let (name, wanted) = self.world_and_dimension(entry.trim());
-            let wanted = wanted.or_else(|| (path == main).then_some(Dimension::OVERWORLD));
-            super::world_storage_path(&main, Path::new(&name)).as_deref() == Some(path)
-                && wanted.is_none_or(|it| it.minecraft_name == dimension.minecraft_name)
-        })
+        let is_main = path == main;
+        let (name, wanted) = self.world_and_dimension(&plain_name(entry));
+        let below = path.strip_prefix(&main).ok().filter(|_| !is_main);
+        let folder = below
+            .or_else(|| path.strip_prefix(main.parent()?).ok())
+            .unwrap_or(path);
+        let is_named = (is_main && name == self.basic_config.default_level_name)
+            || plain_name(&name) == plain_name(&folder.to_string_lossy());
+        let wanted = wanted.or_else(|| is_main.then_some(Dimension::OVERWORLD));
+        is_named && wanted.is_none_or(|it| it.minecraft_name == dimension.minecraft_name)
+    }
+
+    /// Whether there is a world, loaded or not, that an entry of `world.void_worlds` means.
+    fn is_there(&self, entry: &str) -> bool {
+        let main = self.basic_config.get_world_path();
+        let is_loaded = |world: &Arc<World>| {
+            self.is_meant(
+                entry,
+                &world.level.level_folder.root_folder,
+                &world.dimension,
+            )
+        };
+        self.worlds.load().iter().any(is_loaded)
+            || self.worlds_to_load().iter().any(|saved| {
+                let (name, dimension) = self.world_and_dimension(saved);
+                let dimension = dimension.unwrap_or(Dimension::OVERWORLD);
+                super::world_storage_path(&main, Path::new(&name))
+                    .is_some_and(|path| self.is_meant(entry, &path, &dimension))
+            })
     }
 
     /// What `world.extra_worlds` has this world under.
@@ -303,11 +339,12 @@ mod tests {
         let worlds = tempfile::tempdir()?;
         let folder = tempfile::tempdir_in(&worlds)?;
         let main = folder.path().file_name().ok_or("no name")?;
-        let void = vec![main.to_string_lossy().into_owned(), "Spawn".into()];
+        let void = vec![main.to_string_lossy().into_owned(), "spawn".into()];
         for name in ["Spawn", "Arena"] {
             std::fs::create_dir_all(folder.path().with_file_name(name).join("region"))?;
         }
         let server = server_with(&folder, |config| config.world.void_worlds = void).await?;
+        assert!(server.is_there("Spawn") && !server.is_there("Spwan"));
         let pos = BlockPos::new(100, server.worlds.load()[0].min_y, 100);
         for (world, is_empty) in [
             (server.worlds.load()[0].clone(), true),
