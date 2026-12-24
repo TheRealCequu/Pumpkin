@@ -2859,10 +2859,7 @@ impl Server {
     /// the snapshots are taken.
     fn autosave(self: &Arc<Self>) {
         let mut worlds = self.worlds.load().to_vec();
-        worlds.retain(|world| {
-            world.level.save_enabled.load(Ordering::Relaxed)
-                && !world.level.writes_held.load(Ordering::Relaxed)
-        });
+        worlds.retain(|world| world.level.has_autosave());
         if worlds.is_empty() || self.autosaving.swap(true, Ordering::AcqRel) {
             return;
         }

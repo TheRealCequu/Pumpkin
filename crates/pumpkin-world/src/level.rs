@@ -866,6 +866,18 @@ impl Level {
             .contains_key(&chunk)
     }
 
+    /// Turns the autosave on or off like `/save-on` and `/save-off`, and returns whether that
+    /// changed anything. While it is off, unloads don't write either, so the files can be copied.
+    pub fn set_autosave(&self, enabled: bool) -> bool {
+        let was_enabled = self.save_enabled.swap(enabled, Ordering::Relaxed);
+        let was_held = self.writes_held.swap(!enabled, Ordering::Relaxed);
+        was_enabled != enabled || was_held == enabled
+    }
+
+    pub fn has_autosave(&self) -> bool {
+        self.save_enabled.load(Ordering::Relaxed) && !self.writes_held.load(Ordering::Relaxed)
+    }
+
     pub fn clean_entity_chunks(
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,

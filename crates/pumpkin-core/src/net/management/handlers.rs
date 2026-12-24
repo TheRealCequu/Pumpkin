@@ -917,14 +917,13 @@ async fn execute_method(
         // ==========================================
         "minecraft:serversettings/autosave" => {
             check_no_params(params)?;
-            Ok(json!(server.worlds.load().iter().all(|world| {
-                world.level.save_enabled.load(Ordering::Relaxed)
-            })))
+            let worlds = server.worlds.load();
+            Ok(json!(worlds.iter().all(|world| world.level.has_autosave())))
         }
         "minecraft:serversettings/autosave/set" => {
             let enable: bool = parse_param(params, "enable")?;
             for world in server.worlds.load().iter() {
-                world.level.save_enabled.store(enable, Ordering::Relaxed);
+                world.level.set_autosave(enable);
             }
             Ok(json!(enable))
         }
@@ -1419,6 +1418,26 @@ mod tests {
         assert!(call(&server, "allowlist/add", players).await.is_err());
         let left = call(&server, "allowlist/remove", json!([{"name": "notch"}])).await?;
         assert_eq!(left, json!([]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_autosave_is_the_one_of_the_commands() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let level = server.worlds.load()[0].level.clone();
+        // What /save-off does.
+        level.set_autosave(false);
+        let is_on = |server: Arc<Server>| async move {
+            execute_method("minecraft:serversettings/autosave", None, &server)
+                .await
+                .map_err(|error| format!("{error:?}"))
+        };
+        assert_eq!(is_on(server.clone()).await?, json!(false));
+        call(&server, "serversettings/autosave/set", json!(true)).await?;
+        assert_eq!(is_on(server.clone()).await?, json!(true));
+        assert!(!level.writes_held.load(Ordering::Relaxed));
+        server.shutdown().await;
         Ok(())
     }
 
