@@ -47,6 +47,7 @@ use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::pending::PendingConnection;
+use crate::data::banlist_serializer::BannedPlayerEntry;
 use crate::{
     PumpkinServer,
     command::{
@@ -556,6 +557,58 @@ async fn end_of_join(player: &Player) -> TestResult {
         }
     })
     .await?;
+    Ok(())
+}
+
+/// As a command would that runs while the player waits for their last session to end.
+struct BanDuringLogin;
+
+impl EventRwHandler<PlayerLoginEvent> for BanDuringLogin {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut PlayerLoginEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            server
+                .data
+                .banned_player_list
+                .write()
+                .unwrap()
+                .banned_players
+                .push(BannedPlayerEntry::new(
+                    &event.player.gameprofile,
+                    "Console".into(),
+                    None,
+                    "late".into(),
+                ));
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_ban_during_the_login_still_counts() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    server
+        .plugin_manager
+        .register_blocking(Arc::new(BanDuringLogin), EventPriority::Normal, None);
+    let (mut client, player) = Client::join(&server, "Banned").await?;
+    let reason = client
+        .wait_for(CPlayDisconnect::to_id(CURRENT_MC_VERSION))
+        .await?;
+    // Not the time limit for its answers.
+    assert!(String::from_utf8_lossy(&reason).contains("multiplayer.disconnect.banned.reason"));
+    tokio::time::timeout(LIMIT, async {
+        while server.get_player_by_uuid(player.gameprofile.id).is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await?;
+    server.stop();
     Ok(())
 }
 

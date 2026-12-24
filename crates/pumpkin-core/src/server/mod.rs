@@ -13,6 +13,7 @@ use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::chunk_cache::ChunkCache;
 use crate::net::{
     ClientPlatform, DisconnectReason, EncryptionError, GameProfile, PlayerConfig, full_check,
+    is_kept_out,
 };
 use crate::plugin::PluginManager;
 use crate::plugin::loader::PluginLoader;
@@ -1822,6 +1823,14 @@ impl Server {
                     player.kick(DisconnectReason::Shutdown, &TextComponent::text("Server stopped"));
                     player.client.clear_player();
                     return None;
+                }
+                // They may have been banned while they waited for their last session to end. Who
+                // bans somebody now finds them in the list.
+                if !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+                    && let Some(reason) =
+                        is_kept_out(&player.gameprofile, &player.client.address(), self)
+                {
+                    player.client.try_kick(DisconnectReason::Kicked, &reason);
                 }
                 Some({
                     if player.client.should_persist_player_data() {
