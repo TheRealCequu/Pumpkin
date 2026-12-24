@@ -859,6 +859,61 @@ impl Server {
         self.try_create_world_with_seed(name, dimension, None)
     }
 
+    /// The info in the folder, or that of a new world and `true`.
+    fn saved_or_new_info(
+        &self,
+        path: &Path,
+        seed: Option<i64>,
+    ) -> Result<(Arc<ArcSwap<LevelData>>, bool), String> {
+        if let Some(info) = self.level_info_for_root(path)? {
+            let saved = info.load().world_gen_settings.seed;
+            if let Some(custom_seed) = seed
+                && saved != custom_seed
+            {
+                warn!(
+                    "Ignoring conflicting custom seed {custom_seed} for world at {}; keeping persisted seed {saved}",
+                    path.display()
+                );
+            }
+            return Ok((info, false));
+        }
+        let primary = self.level_info.load();
+        let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
+        let is_new = !holds_a_world(path);
+        info.difficulty = primary.difficulty;
+        if let Some(custom_seed) = seed {
+            if is_new {
+                info.world_gen_settings
+                    .clone_from(&primary.world_gen_settings);
+                info.world_gen_settings.seed = custom_seed;
+                pumpkin_world::world_info::data_files::write_world_gen_settings(
+                    path,
+                    &info.world_gen_settings,
+                    primary.data_version,
+                )
+                .map_err(|err| {
+                    format!(
+                        "failed to persist custom seed for {}: {err}",
+                        path.display()
+                    )
+                })?;
+            } else {
+                warn!(
+                    "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
+                    path.display(),
+                    primary.world_gen_settings.seed
+                );
+            }
+        }
+        if is_new {
+            // Its chunks may be saved long before the rest, and are worth nothing without the seed.
+            self.world_info_writer
+                .write_world_info(&info, path)
+                .map_err(|err| err.to_string())?;
+        }
+        Ok((Arc::new(ArcSwap::from_pointee(info)), is_new))
+    }
+
     pub fn try_create_world_with_seed(
         self: &Arc<Self>,
         name: String,
@@ -885,56 +940,8 @@ impl Server {
                 }
                 self.check_seed(&path, &dimension)?;
             }
-            let mut is_new = false;
             let lock = self.lock_world_folder(&path)?;
-            let info = if let Some(info) = self.level_info_for_root(&path)? {
-                let saved = info.load().world_gen_settings.seed;
-                if let Some(custom_seed) = seed
-                    && saved != custom_seed
-                {
-                    warn!(
-                        "Ignoring conflicting custom seed {custom_seed} for world at {}; keeping persisted seed {saved}",
-                        path.display()
-                    );
-                }
-                info
-            } else {
-                let primary = self.level_info.load();
-                let mut info = LevelData::default(Seed(primary.world_gen_settings.seed as u64));
-                is_new = !holds_a_world(&path);
-                info.difficulty = primary.difficulty;
-                if let Some(custom_seed) = seed {
-                    if is_new {
-                        info.world_gen_settings
-                            .clone_from(&primary.world_gen_settings);
-                        info.world_gen_settings.seed = custom_seed;
-                        pumpkin_world::world_info::data_files::write_world_gen_settings(
-                            &path,
-                            &info.world_gen_settings,
-                            primary.data_version,
-                        )
-                        .map_err(|err| {
-                            format!(
-                                "failed to persist custom seed for {}: {err}",
-                                path.display()
-                            )
-                        })?;
-                    } else {
-                        warn!(
-                            "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
-                            path.display(),
-                            primary.world_gen_settings.seed
-                        );
-                    }
-                }
-                if is_new {
-                    // Its chunks may be saved long before the rest, and are worth nothing without the seed.
-                    self.world_info_writer
-                        .write_world_info(&info, &path)
-                        .map_err(|err| err.to_string())?;
-                }
-                Arc::new(ArcSwap::from_pointee(info))
-            };
+            let (info, is_new) = self.saved_or_new_info(&path, seed)?;
             let seed = info.load().world_gen_settings.seed;
             let dimension = self
                 .datapack_manager
