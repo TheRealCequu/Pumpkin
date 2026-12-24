@@ -294,6 +294,8 @@ def kept_for_players(t):
 def changed_by_plugins(t):
     """Food, experience, flight and the place to respawn, changed by a plugin."""
     bot = t.bot("Changed")
+    # A peaceful world of another test would feed the bot.
+    t.console("difficulty easy")
     if not t.broken_by("nobody changes anything"):
         t.server.probe(f"game-mode {bot.name} ADVENTURE")
         for change in ("food 7", "level 5", "exp 0.5", "flight true", "flying true"):
