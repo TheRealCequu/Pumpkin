@@ -19,8 +19,12 @@ Phynix is based on [Pumpkin](https://github.com/Pumpkin-MC/Pumpkin). What it add
   region can't keep up.
 - **Insight:** `/tps`, `/regionprofile`, `/tpsbar`, `/rambar` and `/regionbar` show what costs time.
 
-It supports Minecraft: Java Edition 26.4.1. Bedrock Edition is work in progress and turned off. To try
-it, set `enabled = true` under `[networking.bedrock]` in `phynix.toml`, but not on a public server.
+It supports Minecraft: Java Edition 26.4.1. Players with 26.3 and 26.4 can join the same server and
+see something similar in place of the blocks, items and mobs that their version doesn't have. To turn
+that off, set `older_versions = false` under `[networking.java]` in `phynix.toml`.
+
+Bedrock Edition is work in progress and turned off. To try it, set `enabled = true` under
+`[networking.bedrock]`, but not on a public server.
 
 ## Quick start
 

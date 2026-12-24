@@ -85,7 +85,8 @@ Java plugins know the map as soon as it is loaded. If one of them reads its worl
 restart the server.
 
 If the folder is missing or damaged at a start, the server starts without the map and names it in
-the log. No new world takes its place. Players who left there join at the spawn, and are back in
+the log. No new world takes its place. The same goes for a map without a `level.dat`: without its seed
+the land around it would be made anew and not fit. Copy the whole folder of a map, not only `region`. Players who left there join at the spawn, and are back in
 their old place when the map is there again. `/phynix worlds unload Spawn` takes the map off until
 the next start, `/phynix worlds forget Spawn` for good. Neither deletes files.
 

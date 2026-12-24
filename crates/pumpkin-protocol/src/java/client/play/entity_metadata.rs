@@ -176,33 +176,6 @@ impl<T> Metadata<T> {
             return Ok(());
         }
 
-        if self.r#type == MetaDataType::PARTICLES {
-            let mut serialized_value = Vec::new();
-            self.value.write_metadata(&mut serialized_value, version)?;
-
-            let mut cursor = Cursor::new(serialized_value);
-            let count = VarInt::decode(&mut cursor).map_err(|e| {
-                WritingError::Message(format!("Failed to decode effect particle count: {e}"))
-            })?;
-            writer.write_var_int(&count)?;
-            for _ in 0..count.0 {
-                let particle_id = VarInt::decode(&mut cursor).map_err(|e| {
-                    WritingError::Message(format!("Failed to decode effect particle id: {e}"))
-                })?;
-                writer.write_var_int(&particle_id)?;
-                let remainder_start = cursor.position() as usize;
-                let inner = cursor.get_ref();
-                if remainder_start + 4 > inner.len() {
-                    return Err(WritingError::Message(
-                        "Truncated effect particle color".into(),
-                    ));
-                }
-                writer.write_slice(&inner[remainder_start..remainder_start + 4])?;
-                cursor.set_position((remainder_start + 4) as u64);
-            }
-            return Ok(());
-        }
-
         self.value.write_metadata(&mut writer, version)?;
 
         Ok(())

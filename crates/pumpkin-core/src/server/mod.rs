@@ -947,6 +947,10 @@ impl Server {
                     info.spawn_z = spawn.0.z;
                     info
                 });
+                // Its chunks may be saved long before the rest, and are worth nothing without the seed.
+                self.world_info_writer
+                    .write_world_info(&info.load(), &level.level_folder.root_folder)
+                    .map_err(|err| err.to_string())?;
             }
             self.publish_world(level, dimension, info, lock)
         };

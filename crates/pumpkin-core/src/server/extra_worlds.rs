@@ -6,6 +6,7 @@ use std::sync::Arc;
 use pumpkin_config::settings::Shown;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_world::level::Level;
+use pumpkin_world::world_info::data_files::holds_a_world;
 use tracing::{error, info, warn};
 
 use super::Server;
@@ -81,6 +82,15 @@ impl Server {
                 };
                 format!("There are no files of a world called {text}.{others}")
             })?;
+        let folder =
+            super::world_storage_path(&self.basic_config.get_world_path(), Path::new(&name))
+                .ok_or("A world can't be called that.")?;
+        // With a seed that isn't its own, the new chunks wouldn't fit to the old ones.
+        if holds_a_world(&folder) && self.level_info_for_root(&folder)?.is_none() {
+            return Err(format!(
+                "{name} isn't loaded: it has chunks, but no level.dat with its seed."
+            ));
+        }
         self.create_world(name.clone(), dimension)
             .map_err(|error| format!("{name} isn't loaded: {error}."))
     }
@@ -356,6 +366,37 @@ mod tests {
             fetched.await.ok_or("no chunk")?;
             assert_eq!(world.get_block_state(&pos).is_air(), is_empty);
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn chunks_without_their_seed_are_not_loaded() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server_with(&folder, |_| {}).await?;
+        let made = server.create_world("made".into(), Dimension::OVERWORLD)?;
+        let seed = made.folder_info.load().world_gen_settings.seed;
+        let made = made.level.level_folder.root_folder.clone();
+        assert!(made.join("level.dat").is_file());
+        server.unload_world("made").await?;
+        std::fs::create_dir_all(made.join("region"))?;
+        std::fs::write(made.join("region/r.0.0.mca"), "chunks")?;
+        server.load_saved_world("made")?;
+        server.unload_world("made").await?;
+
+        let copied = made.with_file_name("copied");
+        std::fs::create_dir_all(copied.join("region"))?;
+        std::fs::copy(
+            made.join("region/r.0.0.mca"),
+            copied.join("region/r.0.0.mca"),
+        )?;
+        let refused = server.load_saved_world("copied").err().unwrap_or_default();
+        assert!(refused.contains("no level.dat with its seed"), "{refused}");
+        assert_eq!(std::fs::read_dir(&copied)?.count(), 1);
+
+        std::fs::create_dir_all(copied.join("data"))?;
+        std::fs::copy(made.join("level.dat"), copied.join("level.dat"))?;
+        let loaded = server.load_saved_world("copied")?;
+        assert_eq!(loaded.folder_info.load().world_gen_settings.seed, seed);
         Ok(())
     }
 

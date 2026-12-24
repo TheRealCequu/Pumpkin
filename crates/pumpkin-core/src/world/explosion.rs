@@ -33,6 +33,7 @@ use crate::{
         ExplodeArgs, ExplosionRemoval, blocks::infested::InfestedBlock, finish_loot, roll_loot,
     },
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
+    net::ClientPlatform,
     world::loot::LootContextParameters,
 };
 
@@ -859,7 +860,10 @@ impl<'a> Explosion<'a> {
         let controller = controller.as_deref().unwrap_or(entity_base);
         let entity = entity_base.get_entity();
         if let Some(player) = controller.get_player()
-            && player.client.java_version() >= JavaMinecraftVersion::V_26_4
+            && let ClientPlatform::Java(client) = player.client.as_ref()
+            && (client.version.load() >= JavaMinecraftVersion::V_26_4
+                // For 26.3 this becomes an explosion, which can only push the player.
+                || client.has_current_packets() && entity_base.get_player().is_some())
         {
             player
                 .try_send_client_packet(&CAddEntityMotion::new(entity.entity_id.into(), knockback));

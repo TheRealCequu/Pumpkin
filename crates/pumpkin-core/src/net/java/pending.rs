@@ -9,6 +9,7 @@ use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_config::networking::compression::CompressionInfo;
 use pumpkin_data::{packet::CURRENT_MC_VERSION, translation};
+use pumpkin_java_versions::{Change, Phase, ToClient};
 use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
     codec::var_int::VarInt,
@@ -89,6 +90,8 @@ pub struct PendingConnection {
     /// As the client sent it, even if we don't know this version.
     pub client_protocol: i32,
     pub version: AtomicCell<JavaMinecraftVersion>,
+    /// For a client with another version that no plugin translates for.
+    pub translator: Option<ToClient>,
     pub connection_state: AtomicCell<ConnectionState>,
     pub close_token: CancellationToken,
     pub network_writer: TCPNetworkEncoder<BufWriter<JavaWriteHalf>>,
@@ -165,6 +168,7 @@ impl PendingConnection {
             server_port: 0,
             client_protocol: 0,
             version: AtomicCell::new(CURRENT_MC_VERSION),
+            translator: None,
             connection_state: AtomicCell::new(ConnectionState::HandShake),
             close_token: CancellationToken::new(),
             network_writer: TCPNetworkEncoder::new(BufWriter::new(write)),
@@ -251,7 +255,7 @@ impl PendingConnection {
         // After the end of the configuration, the client reads the next packet as one of play.
         let asks = self.connection_state.load() == ConnectionState::Config
             && !self.finish_config_sent
-            && self.version.load() == CURRENT_MC_VERSION;
+            && (self.version.load() == CURRENT_MC_VERSION || self.translator.is_some());
         let mut asked = false;
         let mut keep_alive =
             tokio::time::interval_at(Instant::now() + KEEP_ALIVE_INTERVAL, KEEP_ALIVE_INTERVAL);
@@ -312,9 +316,10 @@ impl PendingConnection {
         }
     }
 
-    /// Server for the connection packet events, only for clients below 26.3 after handshake.
+    /// Server for the connection packet events, for older clients that a plugin translates, after the handshake.
     fn translating_server(&self) -> Option<Arc<Server>> {
         if self.version.load() == CURRENT_MC_VERSION
+            || self.translator.is_some()
             || self.connection_state.load() == ConnectionState::HandShake
         {
             return None;
@@ -380,8 +385,32 @@ impl PendingConnection {
         Some(framed.into())
     }
 
-    /// `JavaConnectionPacketSentEvent` with the 26.3 packet. `(None, extras)` when cancelled.
-    async fn translate_outgoing(&self, packet_data: Bytes) -> (Option<Bytes>, Vec<Bytes>) {
+    /// The packet for an older client, from our translator or from the plugins with
+    /// `JavaConnectionPacketSentEvent`. `(None, extras)` when it is dropped.
+    async fn translate_outgoing(&mut self, packet_data: Bytes) -> (Option<Bytes>, Vec<Bytes>) {
+        if let Some(translator) = &mut self.translator {
+            let phase = match self.connection_state.load() {
+                ConnectionState::HandShake | ConnectionState::Status => {
+                    return (Some(packet_data), Vec::new());
+                }
+                ConnectionState::Login | ConnectionState::Transfer => Phase::Login,
+                ConnectionState::Config => Phase::Configuration,
+                ConnectionState::Play => Phase::Play,
+            };
+            let packet = match translator.change(phase, &packet_data) {
+                Ok(Change::Same) => Some(packet_data),
+                Ok(Change::To(packet)) => Some(packet),
+                Ok(Change::Drop) => None,
+                Err(error) => {
+                    warn!(
+                        "Failed to translate a packet for client {}: {error}",
+                        self.id
+                    );
+                    None
+                }
+            };
+            return (packet, Vec::new());
+        }
         let Some(server) = self.translating_server() else {
             return (Some(packet_data), Vec::new());
         };

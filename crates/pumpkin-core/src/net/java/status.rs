@@ -26,10 +26,11 @@ impl PendingConnection {
         // Show translated versions as compatible in the server list.
         let client_protocol = client_version.protocol_version();
         if client_protocol >= 0
-            && server
-                .plugin_manager
-                .java_versions
-                .admits_protocol(client_protocol as u32)
+            && (self.translator.is_some()
+                || server
+                    .plugin_manager
+                    .java_versions
+                    .admits_protocol(client_protocol as u32))
             && let Some(version) = &mut status_response.version
         {
             version.protocol = client_protocol as u32;
