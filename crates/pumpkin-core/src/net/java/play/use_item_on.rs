@@ -655,6 +655,56 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_operators_place_structure_blocks() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Creative")?;
+        let clicked = BlockPos::new(8, 63, 8);
+        world
+            .level
+            .loaded_chunks
+            .insert(clicked.chunk_position(), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &clicked,
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        player.set_client_loaded(true);
+        player.gamemode.store(GameMode::Creative);
+        player
+            .abilities
+            .lock()
+            .unwrap()
+            .set_for_gamemode(GameMode::Creative);
+        player
+            .inventory()
+            .set_stack(0, ItemStack::new(1, &Item::STRUCTURE_BLOCK));
+        player.teleport(Vector3::new(8.5, 65.0, 9.5), None, None, player.world());
+        let client = player.client.java().ok_or("missing Java client")?;
+        let packet = SUseItemOn {
+            hand: VarInt(0),
+            position: clicked,
+            face: VarInt(BlockDirection::Up.to_index().into()),
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: VarInt(1),
+        };
+
+        for (level, placed) in [
+            (PermissionLvl::One, &Block::AIR),
+            (PermissionLvl::Two, &Block::STRUCTURE_BLOCK),
+        ] {
+            player.permission_lvl.store(level);
+            client.handle_use_item_on(&player, &packet, &server)?;
+            assert_eq!(world.get_block(&clicked.up()).id, placed.id);
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancelled_placement_resends_clicked_and_neighbour_block()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;

@@ -263,10 +263,11 @@ pub fn change_user_list(request: server::ChangeUserListRequest) -> CallResult<()
             list.save();
         }
         UserListKind::IpBans => {
-            let ip: IpAddr = entry
+            let ip = entry
                 .name
-                .parse()
-                .map_err(|_| format!("{} is no address", entry.name))?;
+                .parse::<IpAddr>()
+                .map_err(|_| format!("{} is no address", entry.name))?
+                .to_canonical();
             let ban = BannedIpEntry {
                 ip,
                 created: date(entry.created)?,

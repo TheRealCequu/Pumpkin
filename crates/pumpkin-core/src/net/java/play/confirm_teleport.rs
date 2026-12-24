@@ -493,7 +493,9 @@ mod view_tests {
         let ClientPlatform::Java(java) = player.client.as_ref() else {
             return Err("not a Java client".into());
         };
+        let server = player.world().server.upgrade().ok_or("no server")?;
         java.handle_client_status(
+            &server,
             player,
             &SClientCommand {
                 action_id: VarInt(SClientCommand::PERFORM_RESPAWN),

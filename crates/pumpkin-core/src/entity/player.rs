@@ -325,9 +325,7 @@ use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{
-    Block, BlockId, BlockState, BlockStateId, screen::WindowType, tag, translation,
-};
+use pumpkin_data::{Block, BlockState, BlockStateId, screen::WindowType, tag, translation};
 use pumpkin_inventory::anvil::AnvilScreenHandler;
 use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
 use pumpkin_inventory::enchanting::enchanting_screen_handler::{
@@ -2041,6 +2039,8 @@ impl Player {
                 self.gameprofile.name
             );
         }
+        // A death waits for the turn of the player, and no other tick comes for it.
+        self.run_tick_work();
         result
     }
 
@@ -7389,19 +7389,8 @@ impl Player {
         {
             return None;
         }
-        // GameMasterBlock
-        // TODO: Extractor game_master flag, replace this list
-        let game_master = matches!(
-            block.id,
-            BlockId::COMMAND_BLOCK
-                | BlockId::CHAIN_COMMAND_BLOCK
-                | BlockId::REPEATING_COMMAND_BLOCK
-                | BlockId::STRUCTURE_BLOCK
-                | BlockId::JIGSAW
-                | BlockId::TEST_BLOCK
-                | BlockId::TEST_INSTANCE_BLOCK
-        );
-        if (game_master && !self.can_use_game_master_blocks())
+        if (crate::block::placement::is_game_master_block(block)
+            && !self.can_use_game_master_blocks())
             || self.block_action_restricted(block)
         {
             return None;
@@ -8421,6 +8410,16 @@ impl Player {
         now.collect()
     }
 
+    /// Drops what is on the cursor and in the grid of the player's own menu, even if the inventory is
+    /// kept. Vanilla does it when the body goes away.
+    fn empty_own_menu_of_dead(&self) {
+        let _held = HeldCalls::start(self);
+        self.player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .on_closed(self);
+    }
+
     pub fn handle_killed(&self, death: PlayerDeathEvent) {
         self.release_shoulders();
         self.trigger_advancement(
@@ -8473,6 +8472,7 @@ impl Player {
                 self.world().drop_stack(&block_pos, stack);
             }
         }
+        self.empty_own_menu_of_dead();
 
         // Reset air supply & drowning ticks on death
         self.breath_manager.reset(self);

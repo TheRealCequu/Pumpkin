@@ -99,7 +99,7 @@ impl GameProfileResult {
             return Some(profile);
         }
 
-        if server.advanced_config.networking.java.online_mode {
+        if server.has_account_ids() {
             return None;
         }
         let profile = Self::profile_from_uuid_name(offline_uuid(name), name.to_owned());
@@ -385,7 +385,9 @@ mod tests {
         let url = format!("http://{}/{{username}}", service.local_addr()?);
         let folder = tempfile::tempdir()?;
         let server = test_support::server_with(&folder, |config| {
-            config.networking.java.online_mode = true;
+            // The proxy checks the accounts, not this server.
+            config.networking.proxy.enabled = true;
+            config.networking.proxy.velocity.enabled = true;
             config.networking.java.authentication.profile_by_name_url = Some(url);
         })
         .await?;

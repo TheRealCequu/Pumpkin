@@ -39,7 +39,7 @@ const ERROR_BANIP_SIMULATED: LiteralCommandErrorType =
 
 fn parse_ip(target: &str, server: &Server) -> Result<IpAddr, CommandSyntaxError> {
     if let Ok(ip) = IpAddr::from_str(target) {
-        return Ok(ip);
+        return Ok(ip.to_canonical());
     }
     let player = server
         .get_player_by_name(target)
