@@ -15,7 +15,7 @@ use crate::chunk::{
         linear::LinearV2File,
         pump::{PUMP_CHUNK_MAGIC, PumpFile},
     },
-    io::{RegionFile, copy_damaged, damaged_path, open_region},
+    io::{RegionFile, copy_damaged, damaged_path, open_region, sync_folder_of},
 };
 
 #[derive(Error, Debug)]
@@ -188,7 +188,11 @@ fn transcode_chunks<Src: RegionFile, Dst: RegionFile>(
     };
     let mut raw_chunks = Vec::new();
     for index in 0..CHUNK_COUNT {
-        if !src_overwrites_dst && matches!(dst.read_chunk(index), Ok(Some(_))) {
+        // One that can't be read is left of a conversion that failed.
+        if !src_overwrites_dst
+            && let Ok(Some(raw)) = dst.read_chunk(index)
+            && Dst::decode_chunk(raw).is_ok()
+        {
             continue;
         }
         if let Some(raw) = src.read_chunk(index).transpose() {
@@ -312,6 +316,7 @@ fn convert_into_dst<Dst: RegionFile>(
     drop(dst);
     if remove_source {
         check_converted::<Dst>(dst_path, region, &result.converted)?;
+        sync_folder_of(dst_path);
     }
 
     if result.damaged > 0 {
@@ -1203,6 +1208,30 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(std::fs::read(&kept[0]).unwrap(), headless);
+    }
+
+    #[test]
+    fn a_second_try_converts_what_the_first_one_damaged() {
+        let dir = TempDir::new().unwrap();
+        let region = Vector2::new(0, 0);
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        let chunk: Bytes = [&PUMP_CHUNK_MAGIC[..], &[7; 64]].concat().into();
+        for path in [&old, &new] {
+            let mut file = PumpFile::open(path, region).unwrap();
+            let chunk = PumpFile::encode_chunk(chunk.clone(), &()).unwrap();
+            file.stage_chunk(0, chunk);
+            file.flush(true).unwrap();
+        }
+        let mut bytes = std::fs::read(&new).unwrap();
+        *bytes.iter_mut().rfind(|byte| **byte != 0).unwrap() ^= 0xFF;
+        std::fs::write(&new, bytes).unwrap();
+
+        let src = PumpFile::open(&old, region).unwrap();
+        let mut dst = PumpFile::open(&new, region).unwrap();
+        let format = RegionFormat::Pump;
+        let result = transcode_chunks(&src, &mut dst, region, format, &(), false).unwrap();
+        assert_eq!(result.converted, [0]);
+        assert!(check_converted::<PumpFile>(&new, region, &[0]).is_ok());
     }
 
     #[test]
