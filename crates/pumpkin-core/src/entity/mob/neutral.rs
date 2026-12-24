@@ -47,7 +47,10 @@ pub const fn is_angry_at_time(anger_end_time: i64, now: i64) -> bool {
 
 /// End time from NBT: the current key, else the pre-`anger_end_time` countdown, else calm.
 fn anger_end_time_from_nbt(nbt: &NbtCompound, now: i64) -> i64 {
+    // The world may be younger than the one the entity was saved in.
+    let latest = now + i64::from(*DEFAULT_ANGER_DURATION.end());
     nbt.get_long("anger_end_time")
+        .map(|end| end.min(latest))
         .or_else(|| {
             nbt.get_int("AngerTime")
                 .map(|remaining| now + i64::from(remaining))
@@ -422,9 +425,10 @@ mod tests {
     #[test]
     fn nbt_current_key_wins_over_legacy_countdown() {
         let mut nbt = NbtCompound::new();
-        nbt.put_long("anger_end_time", 5_000);
+        nbt.put_long("anger_end_time", 1_500);
         nbt.put_int("AngerTime", 100);
-        assert_eq!(anger_end_time_from_nbt(&nbt, 1_000), 5_000);
+        assert_eq!(anger_end_time_from_nbt(&nbt, 1_000), 1_500);
+        assert_eq!(anger_end_time_from_nbt(&nbt, 100), 880);
     }
 
     #[test]
