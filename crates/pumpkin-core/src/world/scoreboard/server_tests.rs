@@ -713,3 +713,94 @@ async fn a_player_is_hurt_outside_of_the_border() -> TestResult {
     shutdown(&server).await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_kill_counts_for_the_objectives_with_its_criteria() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.worlds.load().first().cloned().ok_or("no world")?;
+    let killer = Client::join(&server, &world, 1)?.player;
+    let victim = Client::join(&server, &world, 2)?.player;
+    let names = [&killer, &victim].map(|player| player.gameprofile.name.as_str());
+    let all = [
+        ("deathCount", [None, Some(1)]),
+        ("playerKillCount", [Some(1), None]),
+        ("totalKillCount", [Some(1), None]),
+        ("teamkill.blue", [Some(1), None]),
+        ("teamkill.red", [None, None]),
+        ("killedByTeam.red", [None, Some(1)]),
+        ("minecraft.killed_by:minecraft.player", [None, Some(1)]),
+        ("minecraft.custom:minecraft.player_kills", [Some(1), None]),
+    ];
+    {
+        let mut board = scoreboard(&world);
+        for (name, color) in names.iter().zip([NamedColor::Red, NamedColor::Blue]) {
+            let mut team = team(color.name(), &[*name]);
+            team.color = Some(color);
+            board.add_team(&*world, team);
+        }
+        for (criterion, _) in all {
+            let title = TextComponent::text(criterion);
+            let render_type = default_render_type(criterion).ok_or(criterion)?;
+            let objective =
+                ScoreboardObjective::new(criterion, title, render_type, None, criterion);
+            board.add_objective(&*world, objective);
+        }
+    }
+
+    victim.living_entity.update_death_stats(
+        &*victim,
+        Some(&*killer),
+        pumpkin_data::damage::DamageType::PLAYER_ATTACK,
+        Some(&*killer),
+    );
+
+    let board = scoreboard(&world);
+    for (criterion, scores) in all {
+        let found = names.map(|name| board.get_score_value(name, criterion));
+        assert_eq!(found, scores, "{criterion}");
+    }
+    drop(board);
+    assert!(default_render_type("minecraft.mined:minecraft.diamond_sword").is_none());
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn clients_get_the_scores_of_displayed_objectives_only() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.worlds.load().first().cloned().ok_or("no world")?;
+    let mut client = Client::join(&server, &world, 1)?;
+    scoreboard(&world).add_objective(&*world, objective("kills"));
+    client.received().await?;
+    let [score, display, update] = [
+        CUpdateScore::to_id(CURRENT_MC_VERSION),
+        CDisplayObjective::to_id(CURRENT_MC_VERSION),
+        CUpdateObjectives::to_id(CURRENT_MC_VERSION),
+    ];
+    let slot = ScoreboardDisplaySlot::Sidebar;
+    for (step, expected) in [
+        vec![],
+        vec![display, score],
+        vec![score],
+        vec![display, update, update],
+        vec![],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        {
+            let mut board = scoreboard(&world);
+            match step {
+                1 => board.set_display_objective(&*world, slot, Some("kills")),
+                3 => board.set_display_objective(&*world, slot, None),
+                _ => board.set_score_value(&*world, "player1", "kills", step as i32),
+            }
+        }
+        let received: Vec<i32> = client.received().await?.iter().map(|p| p.id).collect();
+        assert_eq!(received, expected, "step {step}");
+    }
+    shutdown(&server).await;
+    Ok(())
+}

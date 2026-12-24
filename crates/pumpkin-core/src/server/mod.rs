@@ -1571,7 +1571,25 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let Some((world, nbt)) = self.load_player_world(&profile.id) else {
+        let loaded = self
+            .load_player_world(&profile.id)
+            .and_then(|(world, nbt)| {
+                let statistics = match &nbt {
+                    Some(_) => None,
+                    None => self
+                        .player_data_storage
+                        .load_statistics(&profile.id)
+                        .inspect_err(|error| {
+                            error!(
+                                "Can't read the statistics of player {}: {error}",
+                                profile.id
+                            );
+                        })
+                        .ok()?,
+                };
+                Some((world, nbt, statistics))
+            });
+        let Some((world, nbt, statistics)) = loaded else {
             client.try_kick(
                 DisconnectReason::UnrecoverableError,
                 &TextComponent::text("The server can't read your data. Please tell its owner."),
@@ -1594,6 +1612,13 @@ impl Server {
             player
                 .has_played_before
                 .store(nbt_data.get_list("Pos").is_some(), Ordering::Relaxed);
+        }
+        if let Some(statistics) = statistics {
+            player
+                .stats
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .read_nbt(&statistics);
         }
 
         // Wrap in Arc after data is loaded

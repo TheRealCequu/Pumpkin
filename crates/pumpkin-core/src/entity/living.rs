@@ -1,7 +1,7 @@
 use crate::containment::IgnorePoison;
 use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
-use crate::world::scoreboard::NameTagVisibility;
+use crate::world::scoreboard::{Criterion, NameTagVisibility, ScoreChange};
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
@@ -3638,7 +3638,7 @@ impl LivingEntity {
         }
     }
 
-    fn update_death_stats(
+    pub(crate) fn update_death_stats(
         &self,
         dyn_self: &dyn EntityBase,
         cause: Option<&dyn EntityBase>,
@@ -3648,6 +3648,7 @@ impl LivingEntity {
         use crate::entity::player::advancement::trigger::AdvancementTrigger;
 
         if let Some(victim_player) = dyn_self.get_player() {
+            victim_player.score(Criterion::DeathCount, ScoreChange::Add(1));
             victim_player.increment_custom_stat(CustomStatistic::Deaths, 1);
             victim_player.set_stat(
                 StatisticCategory::Custom,
@@ -3668,6 +3669,10 @@ impl LivingEntity {
             }
         }
 
+        if let Some(killer) = cause.and_then(|cause| cause.get_player()) {
+            self.score_kill(killer, dyn_self);
+        }
+
         // Admit the entire kill before statistic listeners can remove the player.
         if let Some(killer_player) = cause.and_then(|c| c.get_player())
             && let Some(pending) = killer_player.begin_kill_credit()
@@ -3677,7 +3682,10 @@ impl LivingEntity {
                 self.entity.entity_type.id as i32,
                 1,
             );
-            if dyn_self.get_player().is_some() {
+            if let Some(victim) = dyn_self.get_player() {
+                if victim.gameprofile.id == killer_player.gameprofile.id {
+                    return;
+                }
                 killer_player.increment_stat(
                     StatisticCategory::Custom,
                     CustomStatistic::PlayerKills as i32,
@@ -3710,6 +3718,41 @@ impl LivingEntity {
                 });
                 credit(AdvancementTrigger::KillMobNearSculkCatalyst);
             }
+        }
+    }
+
+    /// The scores in vanilla `ServerPlayer.awardKillScore`.
+    fn score_kill(&self, killer: &super::player::Player, victim: &dyn EntityBase) {
+        const ONE: ScoreChange = ScoreChange::Add(1);
+        let victim_player = victim.get_player();
+        let killer_name = &killer.gameprofile.name;
+        if victim_player.is_some_and(|victim| victim.gameprofile.id == killer.gameprofile.id) {
+            return;
+        }
+        killer.score(Criterion::AllKills, ONE);
+        if victim_player.is_some() {
+            killer.score(Criterion::PlayerKills, ONE);
+        }
+
+        let world = self.entity.world.load();
+        let uuid = self.entity.entity_uuid;
+        let (victim_name, victim_team) = victim_player.map_or_else(
+            || (uuid.to_string(), world.scoreboard.entity_team(uuid)),
+            |victim| {
+                let name = victim.gameprofile.name.clone();
+                let team = world.scoreboard.player_team(&name);
+                (name, team)
+            },
+        );
+        if let Some(color) = victim_team.and_then(|team| team.color) {
+            killer.score(Criterion::TeamKill(color), ONE);
+        }
+        let killer_team = world.scoreboard.player_team(killer_name);
+        if let Some(color) = killer_team.and_then(|team| team.color) {
+            let criterion = Criterion::KilledByTeam(color);
+            world
+                .scoreboard
+                .score(&**world, criterion, &victim_name, ONE);
         }
     }
 
