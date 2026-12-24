@@ -64,6 +64,26 @@ def player_changes_meanwhile(t):
     t.equal("a plugin sees what happens while it runs", True, after != before)
 
 
+@test(broken={"no shield": "the plugin sees the shield"})
+def player_shield(t):
+    """Nothing else asks for the hand of the player."""
+    bot = t.bot("Guard")
+    raised = lambda: t.server.probe(f"hand-raised {bot.name}")
+    bot.hold(0)
+    t.console(f"item replace entity {bot.name} hotbar.0 with minecraft:" + ("stone" if t.broken_by("no shield") else "shield"))
+    bot.sync()
+    t.equal("nothing is raised", [False, False], raised())
+    bot.do("use")
+    bot.sync()
+    # A shield protects a quarter of a second after it was raised.
+    time.sleep(0.5)
+    t.equal("the plugin sees the shield", [True, True], raised())
+    bot.hold(1)
+    bot.sync()
+    time.sleep(0.2)
+    t.equal("and that it is gone", [False, False], raised())
+
+
 @test(alone=True, broken={"nobody changes the texts": "the changed join message"})
 def join_and_leave(t):
     """The events of a visit come in order, find the right player and decide what the others read."""

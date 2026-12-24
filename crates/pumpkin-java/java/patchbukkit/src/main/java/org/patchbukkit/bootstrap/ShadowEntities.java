@@ -442,7 +442,6 @@ public final class ShadowEntities {
             // What the main thread has read in the meantime is newer.
             if (shadow.edits != edits || isChanging(shadow) || !known && shadow.state == NativeCall.version()) return;
             apply(shadow, state);
-            if (!known && shadow.entity instanceof ServerPlayer player) ShadowPlayers.forget(player);
             if (loaded == null) return;
             // It resets what is in the state, which comes from there again.
             if (load(shadow, loaded)) apply(shadow, state);
@@ -607,7 +606,11 @@ public final class ShadowEntities {
                 entity.inWorld = true;
             }
         });
-        if (Bukkit.isPrimaryThread()) shadow.state = version;
+        if (Bukkit.isPrimaryThread()) {
+            shadow.state = version;
+        } else if (entity instanceof ServerPlayer player) {
+            ShadowPlayers.forget(player);
+        }
     }
 
     private static void applyRiders(Entity entity, EntityState state) {
