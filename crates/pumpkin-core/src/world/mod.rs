@@ -73,7 +73,10 @@ use crate::{
     entity::{
         Entity, EntityBase, RemovalReason,
         player::{Player, Respawning},
-        r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
+        r#type::{
+            init_loaded_data_tracker, load_entity_from_nbt, load_static_entity_from_nbt,
+            self_and_passengers,
+        },
     },
     error::PumpkinError,
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
@@ -7318,10 +7321,7 @@ impl World {
                 continue;
             };
             for entity in self_and_passengers(&root) {
-                match entity.get_mob() {
-                    Some(mob) => mob.mob_init_data_tracker(),
-                    None => entity.init_data_tracker(),
-                }
+                init_loaded_data_tracker(entity.as_ref());
 
                 entity.clear_motion_on_chunk_load();
                 let is_restored_raider = entity

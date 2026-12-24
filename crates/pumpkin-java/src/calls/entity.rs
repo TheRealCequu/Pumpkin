@@ -11,8 +11,7 @@ use pumpkin_core::{
         },
         lightning::LightningBoltEntity,
         living::LivingEntity,
-        mob::Mob,
-        r#type::from_type,
+        r#type::{from_type, init_loaded_data_tracker},
     },
     plugin::{
         entity::{
@@ -593,9 +592,7 @@ fn change_nbt(
     entity.read_nbt_non_mut(&data);
     entity.remove_nbt(&special_removed);
     // Some kinds only tell the client about it there.
-    entity
-        .get_mob()
-        .map_or_else(|| entity.init_data_tracker(), Mob::mob_init_data_tracker);
+    init_loaded_data_tracker(entity.as_ref());
 
     let mut kept = NbtCompound::new();
     entity.write_nbt(&mut kept);

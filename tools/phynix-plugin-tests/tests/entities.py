@@ -84,9 +84,9 @@ def summon(t, kind, tag, dx=0, dz=0, more=""):
     t.console(f"summon minecraft:{kind} {x + 0.5} {y} {z + 0.5} {{{','.join(parts)}}}")
 
 
-# They run down by the tick, or the server is known to differ: it gives a summoned skeleton its bow and a turtle its home
-# although the command brings data, and it does not remember where TNT and falling blocks began.
-NOT_THE_SAME = ("getRemainingAir", "getFuseTicks", "getWeapon", "getHome", "getSourceLoc")
+# They run down by the tick, or the server is known to differ: it gives a summoned turtle its home although the
+# command brings data, and it does not remember where TNT and falling blocks began.
+NOT_THE_SAME = ("getRemainingAir", "getFuseTicks", "getHome", "getSourceLoc")
 
 
 @test(alone=True)
