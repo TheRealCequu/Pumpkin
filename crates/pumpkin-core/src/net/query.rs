@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use arc_swap::ArcSwap;
 use pumpkin_protocol::query::{
     CBasicStatus, CFullStatus, CHandshake, PacketType, RawQueryPacket, SHandshake, SStatusRequest,
 };
@@ -28,17 +29,25 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
     // Challenge tokens are bound to the IP address and port
     let valid_challenge_tokens = Arc::new(RwLock::new(HashMap::new()));
     let valid_challenge_tokens_clone = valid_challenge_tokens.clone();
+    // An answer must not wait for the plugins, so this is their list as of the last clean-up.
+    let plugins = Arc::new(ArcSwap::from_pointee(Vec::new()));
+    let shown_plugins = plugins.clone();
     // All challenge tokens ever created are expired every 30 seconds
-    let expiry_stop = server.stop_token.clone();
+    let expiry_server = server.clone();
     tokio::spawn(async move {
         let mut interval = time::interval(Duration::from_secs(30));
 
         loop {
             tokio::select! {
                 _ = interval.tick() => {}
-                () = expiry_stop.cancelled() => break,
+                () = expiry_server.stop_token.cancelled() => break,
             }
             valid_challenge_tokens_clone.write().await.clear();
+            let server = expiry_server.clone();
+            if let Ok(active) = tokio::task::spawn_blocking(move || server.active_plugins()).await {
+                let names = active.into_iter().map(|plugin| plugin.name).collect();
+                shown_plugins.store(Arc::new(names));
+            }
         }
     });
 
@@ -55,6 +64,7 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
         let socket = socket.clone();
         let valid_challenge_tokens = valid_challenge_tokens.clone();
         let server = server.clone();
+        let plugins = plugins.clone();
         let mut buf = vec![0; 1024];
 
         let recv_result = tokio::select! {
@@ -76,6 +86,7 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
         buf.truncate(length);
 
         tokio::spawn(async move {
+            let plugins = plugins.load();
             let answer = handle_packet(
                 buf,
                 valid_challenge_tokens,
@@ -83,6 +94,7 @@ pub async fn start_query_handler(server: Arc<Server>, query_addr: SocketAddr) {
                 socket,
                 addr,
                 query_addr,
+                &plugins,
             );
             if let Ok(Err(err)) = contain_future("a query", answer).await {
                 error!("Interior 0 bytes found! Cannot encode query response! {err}");
@@ -123,6 +135,7 @@ async fn handle_packet(
     socket: Arc<UdpSocket>,
     addr: SocketAddr,
     bound_addr: SocketAddr,
+    plugins: &[String],
 ) -> Result<(), NulError> {
     if let Ok(mut raw_packet) = RawQueryPacket::decode(buf).await {
         match raw_packet.packet_type {
@@ -155,13 +168,6 @@ async fn handle_packet(
                         .is_some_and(|token_bound_ip: &SocketAddr| token_bound_ip == &addr)
                 {
                     if packet.is_full_request {
-                        let plugins: Vec<_> = server
-                            .plugin_manager
-                            .active_plugins()
-                            .into_iter()
-                            .map(|meta| meta.name)
-                            .collect();
-
                         let response = CFullStatus {
                             session_id: packet.session_id,
                             hostname: CString::new(
@@ -238,6 +244,7 @@ mod tests {
                 socket.clone(),
                 address,
                 address,
+                &[],
             )
             .await?;
         }

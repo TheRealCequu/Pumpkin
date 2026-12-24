@@ -2536,6 +2536,16 @@ impl Server {
         (configured > 0 || max_players > 0).then_some(max_players)
     }
 
+    /// All active plugins, also those of another runtime. That one can let the caller wait.
+    #[must_use]
+    pub fn active_plugins(&self) -> Vec<crate::plugin::PluginMetadata> {
+        let mut plugins = self.plugin_manager.active_plugins();
+        if let Some(runtime) = self.plugin_runtime.get() {
+            plugins.extend(runtime.plugins());
+        }
+        plugins
+    }
+
     /// Changes the maximum number of players until the next start.
     pub fn set_max_players(&self, max_players: u32) {
         let settings = &self.management_hub.settings;
@@ -3116,6 +3126,7 @@ mod worldgen_tests {
             ("region/r.0.0.mca", true),
             ("DIM-1/region/r.0.0.mca", true),
             ("dimensions/minecraft/overworld/region/r.0.0.mca", true),
+            ("dimensions/pack/deep/world/region/r.0.0.mca", true),
             ("datapacks/pack/pack.mcmeta", false),
         ] {
             let folder = tempfile::tempdir()?;
@@ -3131,8 +3142,19 @@ mod worldgen_tests {
             if let Ok(server) = server {
                 server.shutdown().await;
             }
-            ("dimensions/pack/deep/world/region/r.0.0.mca", true),
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_world_waits_for_the_disk_with_the_chunks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        std::os::unix::fs::symlink("/not/there", folder.path().join("region"))?;
+        let server = crate::entity::ai::test_support::server(&folder).await;
+        assert!(server.is_err());
+        assert!(!folder.path().join("level.dat").exists());
         Ok(())
     }
 
@@ -3151,18 +3173,6 @@ mod worldgen_tests {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let path = folder.path().join("imported");
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_new_world_waits_for_the_disk_with_the_chunks()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        std::os::unix::fs::symlink("/not/there", folder.path().join("region"))?;
-        let server = crate::entity::ai::test_support::server(&folder).await;
-        assert!(server.is_err());
-        assert!(!folder.path().join("level.dat").exists());
-        Ok(())
-    }
-
         let original = WorldGenSettings::new(Seed(125));
         write_world_gen_settings(&path, &original, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)?;
         let reopened = tokio::task::spawn_blocking({
