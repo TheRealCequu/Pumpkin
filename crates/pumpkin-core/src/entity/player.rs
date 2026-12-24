@@ -9877,7 +9877,8 @@ impl Player {
                 mode == SlotActionType::QuickMove || mode == SlotActionType::Throw && button == 1
             })
             .map(|slot| screen_handler.get_behaviour().slots[slot].get_cloned_stack());
-        screen_handler.get_behaviour_mut().asks_for_results = result_slot.is_some();
+        screen_handler.get_behaviour_mut().asks_for_results =
+            result_slot.is_some_and(|result| usize::try_from(slot) == Ok(result));
         let version = screen_handler.get_behaviour().result.version();
 
         screen_handler.disable_sync();

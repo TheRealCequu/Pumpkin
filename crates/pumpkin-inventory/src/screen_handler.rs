@@ -1554,7 +1554,8 @@ impl ResultState {
         self.inputs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .1 = "taken".to_owned();
+            .1
+            .push_str("taken");
     }
 
     /// Changes whenever the result is worked out again.
