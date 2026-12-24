@@ -24,7 +24,7 @@ impl BlockBehaviour for DirtPathBlock {
             return;
         }
         // TODO: push up entities
-        args.world.set_block_state(
+        args.world.fade_block(
             args.position,
             Block::DIRT.default_state.id,
             BlockFlags::NOTIFY_ALL,

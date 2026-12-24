@@ -330,7 +330,8 @@ def items_teleport_click(t):
         if full:
             bot.do("click", slot=chance.choice(full), button=0, mode=SHIFT_CLICK)
         t.need(t.server.running() and bot.wait("teleport", since=since) is not None)
-        moved += bot.window() is None or bot.window()["slots"] != slots
+        window = bot.window()  # It can close at any moment.
+        moved += window is None or window["slots"] != slots
         bot.close()
         t.put(bot, t.far())
     if t.broken_by("one item is doubled"):

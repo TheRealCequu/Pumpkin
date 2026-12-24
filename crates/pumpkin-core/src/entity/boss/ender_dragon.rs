@@ -317,11 +317,10 @@ impl EnderDragonEntity {
             if wing {
                 let d = other.pos.load() - body;
                 let dist = d.horizontal_length_squared().max(0.1);
-                target.push_by(Vector3::new(
-                    d.x / dist * 4.0,
-                    f64::from(0.2f32),
-                    d.z / dist * 4.0,
-                ));
+                target.push_by_entity(
+                    Vector3::new(d.x / dist * 4.0, f64::from(0.2f32), d.z / dist * 4.0),
+                    self.get_entity(),
+                );
                 if self.current_phase().is_sitting()
                     || living.get_last_hurt_by_mob_timestamp() >= other.tick_count.load(Relaxed) - 2
                 {

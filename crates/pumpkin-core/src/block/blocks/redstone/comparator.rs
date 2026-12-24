@@ -343,10 +343,15 @@ impl ComparatorBlock {
             let now_power = props.powered;
 
             if now_power && !future_power {
+                if !super::may_switch(world, &pos, state.id, false) {
+                    return;
+                }
                 props.powered = false;
                 world.set_block_state(&pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
             } else if !now_power && future_power {
-                if !world.admits_activation(block, &pos) {
+                if !world.admits_activation(block, &pos)
+                    || !super::may_switch(world, &pos, state.id, true)
+                {
                     return;
                 }
                 props.powered = true;

@@ -744,6 +744,7 @@ const fn action_name(action: &InteractAction) -> &'static str {
         InteractAction::LeftClickAir => "LEFT_CLICK_AIR",
         InteractAction::RightClickAir => "RIGHT_CLICK_AIR",
         InteractAction::RightClickBlock => "RIGHT_CLICK_BLOCK",
+        InteractAction::Physical => "PHYSICAL",
     }
 }
 

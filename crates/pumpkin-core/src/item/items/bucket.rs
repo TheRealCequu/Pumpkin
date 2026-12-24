@@ -2,6 +2,7 @@ use crate::containment::IgnorePoison;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::entity::bucketable::bucket_allowed;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use crate::{
     entity::{EntityBase, player::Player, r#type::from_type},
@@ -170,12 +171,14 @@ pub(crate) fn fill_bucket_stack(stack: &mut ItemStack, player: &Player, item: &'
     give_filled_bucket_stack(stack, player, ItemStack::new(1, item), true);
 }
 
+/// Whether the player got the bucket.
 fn fill_mob_bucket_stack(
     stack: &mut ItemStack,
     player: &Player,
     item: &'static Item,
     entity: &dyn EntityBase,
-) {
+    sound: Sound,
+) -> bool {
     let mut bucket_stack = ItemStack::new(1, item);
     if let Some(custom_name) = entity.get_entity().custom_name.load().as_ref() {
         bucket_stack.set_data_component(CustomNameImpl {
@@ -209,7 +212,20 @@ fn fill_mob_bucket_stack(
         nbt.child_tags.remove(key);
     }
     bucket_stack.set_data_component(BucketEntityDataImpl { nbt: Some(nbt) });
+    let world = player.world();
+    if let Some(player) = world.get_player_by_uuid(player.gameprofile.id) {
+        let Some(allowed) = bucket_allowed(&player, entity, stack, bucket_stack) else {
+            return false;
+        };
+        bucket_stack = allowed;
+    }
+    world.play_sound(
+        sound,
+        SoundCategory::Neutral,
+        &entity.get_entity().pos.load(),
+    );
     give_filled_bucket_stack(stack, player, bucket_stack, true);
+    true
 }
 
 fn apply_mob_bucket_components(
@@ -821,14 +837,15 @@ impl ItemBehaviour for EmptyBucketItem {
         let ent = entity.get_entity();
         let entity_type = ent.entity_type;
         if entity_type == &EntityType::SULFUR_CUBE && ent.age.load(Ordering::Relaxed) >= 0 {
-            let world = ent.world.load();
-            world.play_sound(
+            if fill_mob_bucket_stack(
+                item,
+                player,
+                &Item::SULFUR_CUBE_BUCKET,
+                entity.as_ref(),
                 Sound::ItemBucketFillSulfurCube,
-                SoundCategory::Neutral,
-                &ent.pos.load(),
-            );
-            fill_mob_bucket_stack(item, player, &Item::SULFUR_CUBE_BUCKET, entity.as_ref());
-            ent.remove();
+            ) {
+                ent.remove();
+            }
             true
         } else {
             false
@@ -915,10 +932,9 @@ impl ItemBehaviour for FilledBucketItem {
 
             if let Some((mob_bucket, sound)) = result_item {
                 let ent = entity.get_entity();
-                let world = ent.world.load();
-                world.play_sound(sound, SoundCategory::Neutral, &ent.pos.load());
-                fill_mob_bucket_stack(item, player, mob_bucket, entity.as_ref());
-                ent.remove();
+                if fill_mob_bucket_stack(item, player, mob_bucket, entity.as_ref(), sound) {
+                    ent.remove();
+                }
                 return true;
             }
         }

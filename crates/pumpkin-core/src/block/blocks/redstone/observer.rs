@@ -28,6 +28,9 @@ impl BlockBehaviour for ObserverBlock {
         let mut props = ObserverLikeProperties::from_state_id(state.id);
 
         if props.powered {
+            if !super::may_switch(args.world, args.position, state.id, false) {
+                return;
+            }
             props.powered = false;
             args.world.set_block_state(
                 args.position,
@@ -35,7 +38,9 @@ impl BlockBehaviour for ObserverBlock {
                 BlockFlags::NOTIFY_LISTENERS,
             );
         } else {
-            if !args.world.admits_activation(args.block, args.position) {
+            if !args.world.admits_activation(args.block, args.position)
+                || !super::may_switch(args.world, args.position, state.id, true)
+            {
                 return;
             }
             props.powered = true;

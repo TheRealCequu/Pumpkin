@@ -1,5 +1,6 @@
-use crate::entity::player::Player;
+use super::BlockAttached;
 use crate::entity::{Entity, EntityBase, can_have_a_leash_attached_to, living::LivingEntity};
+use crate::entity::{MoverType, player::Player};
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 use pumpkin_data::damage::DamageType;
@@ -11,10 +12,8 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_util::math::boundingbox::{BoundingBox, EntityDimensions};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
-
-const CHECK_INTERVAL: i32 = 100;
+use std::sync::atomic::AtomicI32;
+use std::sync::{Arc, OnceLock};
 
 pub struct LeashKnotEntity {
     pub(crate) last_damage: std::sync::OnceLock<super::LastDamage>,
@@ -82,8 +81,24 @@ impl LeashKnotEntity {
             &entity.pos.load(),
         );
     }
+}
 
-    fn drop_item(&self) {
+impl BlockAttached for LeashKnotEntity {
+    fn last_damage(&self) -> &OnceLock<super::LastDamage> {
+        &self.last_damage
+    }
+
+    fn ticks_since_last_check(&self) -> &AtomicI32 {
+        &self.ticks_since_last_check
+    }
+
+    fn survives(&self, world: &World) -> bool {
+        world
+            .get_block(&self.entity.block_pos.load())
+            .has_tag(&pumpkin_data::tag::Block::MINECRAFT_FENCES)
+    }
+
+    fn drop_broken(&self, _caused_by: Option<&dyn EntityBase>) {
         self.entity.world.load().play_sound(
             Sound::ItemLeadUntied,
             SoundCategory::Neutral,
@@ -118,33 +133,37 @@ impl EntityBase for LeashKnotEntity {
     }
 
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
-        if self.ticks_since_last_check.fetch_add(1, Ordering::Relaxed) < CHECK_INTERVAL {
-            return;
-        }
-        self.ticks_since_last_check.store(0, Ordering::Relaxed);
-        let world = self.entity.world.load();
-        let block = world.get_block(&self.entity.block_pos.load());
-        if self.entity.is_removed() || block.has_tag(&pumpkin_data::tag::Block::MINECRAFT_FENCES) {
-            return;
-        }
-        self.entity.remove();
-        self.drop_item();
+        self.check_survival();
     }
 
-    fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
+    fn move_by(&self, _caller: &dyn EntityBase, _mover: MoverType, motion: Vector3<f64>) {
+        if motion != Vector3::default() {
+            self.break_by_move();
+        }
+    }
+
+    fn skip_attack_interaction(&self, player: &Player) -> bool {
+        self.skip_attack(player, &self.entity.block_pos.load())
+    }
+
+    fn interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
         let world = player.world();
 
         let Some(knot) = Self::get_knot(&world, self.entity.block_pos.load()) else {
             return false;
         };
 
+        let hand = player.hand_with(item_stack);
         let player_entity = player.get_entity();
         let mut attached_mob = false;
         for leashable in player_entity.leashable_leashed_to() {
             if can_have_a_leash_attached_to(leashable.as_ref(), knot.as_ref())
-                && leashable
-                    .get_entity()
-                    .leash_to_if_held_by(player_entity.entity_id, &knot)
+                && leashable.get_entity().leash_to_if_held_by(
+                    player_entity.entity_id,
+                    &knot,
+                    player,
+                    hand,
+                )
             {
                 attached_mob = true;
             }
@@ -155,9 +174,12 @@ impl EntityBase for LeashKnotEntity {
             let player_holder = player.clone() as Arc<dyn EntityBase>;
             for mob in self.entity.leashable_leashed_to() {
                 if can_have_a_leash_attached_to(mob.as_ref(), player.as_ref())
-                    && mob
-                        .get_entity()
-                        .leash_to_if_held_by(self.entity.entity_id, &player_holder)
+                    && mob.get_entity().leash_to_if_held_by(
+                        self.entity.entity_id,
+                        &player_holder,
+                        player,
+                        hand,
+                    )
                 {
                     any_dropped = true;
                 }
@@ -179,19 +201,10 @@ impl EntityBase for LeashKnotEntity {
         _amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if self.entity.is_invulnerable_to(&damage_type, cause) {
-            return false;
-        }
-        if super::mob_damage_blocked(&self.entity, cause) {
-            return false;
-        }
-        if super::kill_with_damage(self, &self.last_damage, cause) {
-            self.drop_item();
-        }
-        true
+        self.hurt_attached(damage_type, source, cause)
     }
 
     fn can_hit(&self) -> bool {

@@ -17,7 +17,7 @@ use crate::world::World;
 use pumpkin_data::Block;
 use pumpkin_util::math::position::BlockPos;
 
-use super::super::block_receives_redstone_power;
+use super::super::{block_receives_redstone_power, may_switch};
 use super::RailProperties;
 use super::common::{
     can_place_rail_at, compute_placed_rail_shape, rail_placement_is_valid,
@@ -257,7 +257,9 @@ impl PoweredRailBlock {
             || self.is_powered_by_other_rails(world, block, pos, &rail_props, true, 0)
             || self.is_powered_by_other_rails(world, block, pos, &rail_props, false, 0);
 
-        if current_powered != should_be_powered {
+        if current_powered != should_be_powered
+            && may_switch(world, pos, state_id, should_be_powered)
+        {
             rail_props.set_powered(should_be_powered);
             world.set_block_state(pos, rail_props.to_state_id(block), BlockFlags::NOTIFY_ALL);
 

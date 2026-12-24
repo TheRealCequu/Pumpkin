@@ -272,7 +272,9 @@ impl BlockBehaviour for RedstoneTorchBlock {
                 props.facing.to_block_direction().opposite(),
             );
             if props.lit {
-                if !should_be_lit_now {
+                if !should_be_lit_now
+                    && super::may_switch(args.world, args.position, state.id, false)
+                {
                     props.lit = false;
                     args.world.set_block_state(
                         args.position,
@@ -297,6 +299,7 @@ impl BlockBehaviour for RedstoneTorchBlock {
             } else if should_be_lit_now
                 && !is_toggled_too_frequently(args.world, *args.position, false)
                 && args.world.admits_activation(block, args.position)
+                && super::may_switch(args.world, args.position, state.id, true)
             {
                 props.lit = true;
                 args.world.set_block_state(
@@ -310,7 +313,9 @@ impl BlockBehaviour for RedstoneTorchBlock {
             let mut props = RTorchProps::from_state_id(state.id);
             let should_be_lit_now = should_be_lit(args.world, args.position, BlockDirection::Down);
             if props.lit {
-                if !should_be_lit_now {
+                if !should_be_lit_now
+                    && super::may_switch(args.world, args.position, state.id, false)
+                {
                     props.lit = false;
                     args.world.set_block_state(
                         args.position,
@@ -335,6 +340,7 @@ impl BlockBehaviour for RedstoneTorchBlock {
             } else if should_be_lit_now
                 && !is_toggled_too_frequently(args.world, *args.position, false)
                 && args.world.admits_activation(block, args.position)
+                && super::may_switch(args.world, args.position, state.id, true)
             {
                 props.lit = true;
                 args.world.set_block_state(

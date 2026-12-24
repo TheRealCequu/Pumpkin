@@ -535,19 +535,19 @@ impl scoreboard::HostScoreboard for PluginHostState {
         settings: TeamSettings,
     ) -> wasmtime::Result<()> {
         let provider = self.get(&res)?.clone();
-        let team = map_team_settings(name, settings, self)?;
+        let mut team = map_team_settings(name, settings, self)?;
         match provider {
             ScoreboardProvider::World(world) => {
-                world
-                    .scoreboard
-                    .lock_ignore_poison()
-                    .update_team(world.as_ref(), team);
+                let mut sb = world.scoreboard.lock_ignore_poison();
+                keep_what_settings_lack(&mut team, sb.get_teams());
+                sb.update_team(world.as_ref(), team);
             }
             ScoreboardProvider::Player(player) => {
                 let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
                 if let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 {
+                    keep_what_settings_lack(&mut team, sb.get_teams());
                     sb.update_team(player.as_ref(), team);
                 }
             }
@@ -791,6 +791,23 @@ const fn map_display_slot(slot: DisplaySlot) -> pumpkin_data::scoreboard::Scoreb
     }
 }
 
+/// The settings of a plugin have no players and no rule for death messages, and a team without a
+/// color looks white in them.
+fn keep_what_settings_lack(
+    team: &mut Team,
+    teams: &rustc_hash::FxHashMap<String, std::sync::Arc<Team>>,
+) {
+    if let Some(before) = teams.get(&team.name) {
+        team.players.clone_from(&before.players);
+        team.death_message_visibility = before.death_message_visibility;
+        if before.color.is_none()
+            && team.color == Some(pumpkin_util::text::color::NamedColor::White)
+        {
+            team.color = None;
+        }
+    }
+}
+
 fn map_team_settings(
     name: String,
     settings: TeamSettings,
@@ -822,6 +839,7 @@ fn map_team_settings(
                 pumpkin_core::world::scoreboard::NameTagVisibility::HideForOwnTeam
             }
         },
+        death_message_visibility: pumpkin_core::world::scoreboard::NameTagVisibility::Always,
         collision_rule: match settings.collision_rule {
             CollisionRule::Always => pumpkin_core::world::scoreboard::CollisionRule::Always,
             CollisionRule::Never => pumpkin_core::world::scoreboard::CollisionRule::Never,
@@ -832,7 +850,7 @@ fn map_team_settings(
                 pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam
             }
         },
-        color: map_named_color(settings.color),
+        color: Some(map_named_color(settings.color)),
         player_prefix,
         player_suffix,
         players: Vec::new(),
@@ -909,7 +927,10 @@ fn map_team_to_settings(
         pumpkin_core::world::scoreboard::CollisionRule::PushOwnTeam => CollisionRule::PushOwnTeam,
     };
 
-    let color = map_named_color_rev(team.color);
+    let color = map_named_color_rev(
+        team.color
+            .unwrap_or(pumpkin_util::text::color::NamedColor::White),
+    );
 
     Ok(TeamSettings {
         display_name,

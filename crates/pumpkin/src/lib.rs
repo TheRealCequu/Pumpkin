@@ -118,6 +118,8 @@ fn parse_dedicated_args(
             | "--take-over" | "--help" | "--version" | "-V" => {
                 known.push(arg);
             }
+            // Without a window, the server has none anyway.
+            "nogui" | "--nogui" => {}
             _ => warn_unknown(&arg),
         }
     }
@@ -208,7 +210,7 @@ mod tests {
                     && options.host == Some([127, 0, 0, 2].into())
                     && options.init_settings
         ));
-        assert_eq!(reported, ["nogui", "--unknown-option"]);
+        assert_eq!(reported, ["--unknown-option"]);
     }
 
     #[test]

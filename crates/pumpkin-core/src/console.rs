@@ -231,19 +231,19 @@ fn read_stdin(mut input: Input) {
 }
 
 fn read_terminal(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, mut input: Input) {
-    while !SHOULD_STOP.load(Ordering::Relaxed) {
+    'console: while !SHOULD_STOP.load(Ordering::Relaxed) {
         match rl.readline("$ ") {
-            Ok(line) => {
-                // Vanilla ignores an empty console line instead of answering with an unknown-command error.
-                if line.trim().is_empty() {
-                    continue;
+            Ok(text) => {
+                // A terminal gives pasted lines as one text. Vanilla ignores empty lines instead of
+                // answering with an unknown-command error.
+                for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                    let _ = rl.add_history_entry(line);
+                    if !input.send(line.to_owned()) {
+                        break 'console;
+                    }
+                    // The answer comes before the next prompt.
+                    input.done.wait_for(input.sent);
                 }
-                let _ = rl.add_history_entry(line.clone());
-                if !input.send(line) {
-                    break;
-                }
-                // The answer comes before the next prompt.
-                input.done.wait_for(input.sent);
             }
             Err(ReadlineError::Interrupted) => {
                 info!("CTRL-C");

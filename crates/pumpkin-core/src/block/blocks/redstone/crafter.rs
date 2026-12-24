@@ -14,6 +14,7 @@ use crate::entity::Entity;
 use crate::entity::item::ItemEntity;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::plugin_consent::ItemMove;
 use pumpkin_data::block_properties::{CrafterLikeProperties, HorizontalFacing, Orientation};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
@@ -147,13 +148,6 @@ impl CrafterBlock {
             .is_some()
             && recipe_result.count > 0
         {
-            let state = world.get_block_state(pos);
-            let mut props = CrafterLikeProperties::from_state_id(state.id);
-
-            crafter.set_crafting_ticks_remaining(Self::MAX_CRAFTING_TICKS);
-            props.crafting = true;
-            world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
-
             let mut result_stack = recipe_result.to_item_stack();
             if let Some(server) = server.as_deref() {
                 crate::world::map::resolve_map_post_processing(&mut result_stack, server);
@@ -171,6 +165,14 @@ impl CrafterBlock {
                 }
                 result_stack = event.result;
             }
+
+            let state = world.get_block_state(pos);
+            let mut props = CrafterLikeProperties::from_state_id(state.id);
+
+            crafter.set_crafting_ticks_remaining(Self::MAX_CRAFTING_TICKS);
+            props.crafting = true;
+            world.set_block_state(pos, props.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
+
             Self::dispense_item(world, pos, crafter, &mut result_stack, props.orientation);
 
             let recipe_id = format!("minecraft:{}", result_stack.item.registry_key);
@@ -230,7 +232,19 @@ impl CrafterBlock {
         let opposite_dir = direction.opposite();
         let target_pos = pos.offset(direction.to_offset());
 
-        if let Some(target_inv) = HopperBlockEntity::get_container_at(world, &target_pos) {
+        let around = target_pos.to_centered_f64();
+        let target =
+            HopperBlockEntity::find_container(world, &target_pos, around).filter(|(_, entity)| {
+                match world.item_move(*pos, (target_pos, entity.clone()), stack, stack.item_count) {
+                    ItemMove::Unchanged => true,
+                    ItemMove::Replaced(replacement) => {
+                        *stack = replacement;
+                        true
+                    }
+                    ItemMove::Refused => false,
+                }
+            });
+        if let Some((target_inv, _)) = target {
             let max_stack = target_inv
                 .get_max_count_per_stack()
                 .min(stack.get_max_stack_size());
@@ -383,15 +397,16 @@ impl BlockBehaviour for CrafterBlock {
         if powered == props.triggered {
             return;
         }
-        let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
-            args.world,
-            *args.position,
-            state_id,
-            props.triggered,
-            powered,
-        ) else {
+        if powered != props.triggered
+            && !crate::block::blocks::redstone::may_switch(
+                args.world,
+                args.position,
+                state_id,
+                powered,
+            )
+        {
             return;
-        };
+        }
 
         if powered && !props.triggered {
             props.triggered = true;

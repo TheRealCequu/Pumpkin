@@ -10,6 +10,7 @@ use crate::{
 use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_world::data::PLAYER_STATISTICS;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use std::sync::Arc;
 use std::{
@@ -141,6 +142,19 @@ impl ServerPlayerData {
 
         debug!("Saved data for {total_players} online players");
         Ok(())
+    }
+
+    /// What there is to read into a player without other data.
+    pub(crate) fn load_statistics(
+        &self,
+        uuid: &uuid::Uuid,
+    ) -> Result<Option<NbtCompound>, PlayerDataError> {
+        let statistics = self.storage.load_statistics(uuid)?;
+        Ok(statistics.map(|statistics| {
+            let mut data = NbtCompound::new();
+            data.put_compound(PLAYER_STATISTICS, statistics);
+            data
+        }))
     }
 
     /// Loads player data and applies it to a player.

@@ -478,6 +478,19 @@ impl Player {
         }
     }
 
+    fn look_changed(&self, requested: ClientMove) -> bool {
+        let entity = self.get_entity();
+        requested
+            .yaw
+            .is_some_and(|yaw| (wrap_degrees(yaw) % 360.0 - entity.yaw.load()).abs() > f32::EPSILON)
+            || requested.pitch.is_some_and(|pitch| {
+                (wrap_degrees(pitch).clamp(-90.0, 90.0) - entity.pitch.load()).abs() > f32::EPSILON
+            })
+            || requested.head_yaw.is_some_and(|head_yaw| {
+                (wrap_degrees(head_yaw) % 360.0 - entity.head_yaw.load()).abs() > f32::EPSILON
+            })
+    }
+
     pub(super) fn apply_look(&self, requested: ClientMove) {
         let entity = self.get_entity();
         match (requested.yaw, requested.pitch) {
@@ -495,19 +508,6 @@ impl Player {
         if let Some(head_yaw) = requested.head_yaw {
             entity.head_yaw.store(wrap_degrees(head_yaw) % 360.0);
         }
-    }
-
-    fn look_changed(&self, requested: ClientMove) -> bool {
-        let entity = self.get_entity();
-        requested
-            .yaw
-            .is_some_and(|yaw| (wrap_degrees(yaw) % 360.0 - entity.yaw.load()).abs() > f32::EPSILON)
-            || requested.pitch.is_some_and(|pitch| {
-                (wrap_degrees(pitch).clamp(-90.0, 90.0) - entity.pitch.load()).abs() > f32::EPSILON
-            })
-            || requested.head_yaw.is_some_and(|head_yaw| {
-                (wrap_degrees(head_yaw) % 360.0 - entity.head_yaw.load()).abs() > f32::EPSILON
-            })
     }
 
     fn kick_invalid_movement(&self) {

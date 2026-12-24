@@ -11,6 +11,7 @@
     clippy::redundant_closure_for_method_calls
 )]
 
+use super::spreadplayers::java_float_string;
 use std::sync::Arc;
 
 use pumpkin_data::translation;
@@ -104,10 +105,10 @@ pub fn snbt_colorful_display(tag: &NbtTag, _depth: usize) -> TextComponent {
         NbtTag::Long(value) => TextComponent::text(format!("{value}"))
             .color_named(NamedColor::Gold)
             .add_child(TextComponent::text("L").color_named(NamedColor::Red)),
-        NbtTag::Float(value) => TextComponent::text(format!("{value}"))
+        NbtTag::Float(value) => TextComponent::text(java_float_string(*value))
             .color_named(NamedColor::Gold)
             .add_child(TextComponent::text("f").color_named(NamedColor::Red)),
-        NbtTag::Double(value) => TextComponent::text(format!("{value}"))
+        NbtTag::Double(value) => TextComponent::text(java_float_string(*value))
             .color_named(NamedColor::Gold)
             .add_child(TextComponent::text("d").color_named(NamedColor::Red)),
         NbtTag::ByteArray(value) => {
@@ -452,8 +453,8 @@ fn get_as_text(tag: &NbtTag) -> Result<String, CommandSyntaxError> {
         NbtTag::Short(s) => Ok(s.to_string()),
         NbtTag::Int(i) => Ok(i.to_string()),
         NbtTag::Long(l) => Ok(l.to_string()),
-        NbtTag::Float(f) => Ok(f.to_string()),
-        NbtTag::Double(d) => Ok(d.to_string()),
+        NbtTag::Float(f) => Ok(java_float_string(*f)),
+        NbtTag::Double(d) => Ok(java_float_string(*d)),
         _ => {
             Err(ERROR_EXPECTED_VALUE
                 .create_without_context(TextComponent::text(format!("{tag:?}"))))

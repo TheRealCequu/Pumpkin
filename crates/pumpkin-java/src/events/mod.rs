@@ -33,8 +33,11 @@ use crate::{
 
 mod block;
 mod entity;
+mod interaction;
 mod inventory;
 mod player;
+mod projectile;
+mod protection;
 mod server;
 pub mod world;
 
@@ -54,8 +57,11 @@ fn connections() -> impl Iterator<Item = &'static Connection> {
     [
         block::EVENTS,
         entity::EVENTS,
+        interaction::EVENTS,
         inventory::EVENTS,
         player::EVENTS,
+        projectile::EVENTS,
+        protection::EVENTS,
         server::EVENTS,
         world::EVENTS,
     ]

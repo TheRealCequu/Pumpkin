@@ -149,7 +149,7 @@ fn split(text: &str) -> Option<(&str, &str)> {
     Some((&text[..end], text[end..].trim()))
 }
 
-fn actor(source: &CommandSource) -> Actor {
+pub(super) fn actor(source: &CommandSource) -> Actor {
     Actor {
         name: match &source.output {
             CommandSender::Player(player) => player.gameprofile.name.clone(),
@@ -339,7 +339,7 @@ fn describe(server: &Server, view: &View, in_list: bool, in_menu: bool) -> TextC
     }
     if let Some(waiting) = &view.waiting {
         notes.push(if setting.effect.is_live() {
-            format!("{waiting} in the file, Reload uses it")
+            format!("{waiting} in the file, not in use")
         } else {
             format!("{waiting} after a restart")
         });

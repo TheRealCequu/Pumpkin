@@ -421,20 +421,6 @@ impl CrossbowItem {
         cleared
     }
 
-    fn fire_mob_crossbow_shoot_event(world: &Arc<crate::world::World>, entity_id: i32) -> bool {
-        let Some(server) = world.server.upgrade() else {
-            return true;
-        };
-        let mut event =
-            crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent::new(
-                entity_id,
-                "minecraft:crossbow".to_string(),
-                1.0,
-            );
-        event = server.plugin_manager.fire_blocking(&server, event);
-        !event.cancelled
-    }
-
     fn shot_sound_pitch(index: usize) -> f32 {
         if index == 0 {
             return 1.0;
@@ -460,10 +446,6 @@ impl CrossbowItem {
         else {
             return;
         };
-        if !Self::fire_mob_crossbow_shoot_event(&world, entity.entity_id) {
-            return;
-        }
-
         if !Self::clear_charged_projectiles_if_unchanged(living, &slot, &mut weapon) {
             return;
         }
@@ -483,6 +465,11 @@ impl CrossbowItem {
             ((charged_projectiles.len().saturating_sub(1)) % 2) as f32 * angle_step / 2.0;
         let mut direction = 1.0f32;
         let mut expected_weapon = weapon.clone();
+        let hand = if slot == EquipmentSlot::OFF_HAND {
+            Hand::Left
+        } else {
+            Hand::Right
+        };
 
         for (i, projectile) in charged_projectiles.iter().enumerate() {
             if projectile.is_empty() {
@@ -501,6 +488,9 @@ impl CrossbowItem {
                 power,
                 uncertainty,
             );
+            if !entity.may_shoot(&weapon, projectile, &spawned, hand, 1.0) {
+                break;
+            }
             let pitch = Self::shot_sound_pitch(i);
             world.play_sound_fine(
                 Sound::ItemCrossbowShoot,
@@ -669,6 +659,7 @@ impl CrossbowItem {
 
     fn fire_projectiles(player: &Player, hand: Hand) {
         let mut held = player.inventory().get_stack_in_hand(hand);
+        let loaded = held.clone();
         let charged_opt = held.get_data_component::<ChargedProjectilesImpl>().cloned();
 
         if let Some(charged) = charged_opt {
@@ -681,16 +672,8 @@ impl CrossbowItem {
 
             if !projectiles.is_empty() {
                 let world = player.world();
-                for index in 0..projectiles.len() {
-                    let pitch = Self::shot_sound_pitch(index);
-                    world.play_sound_fine(
-                        Sound::ItemCrossbowShoot,
-                        SoundCategory::Players,
-                        &player.position(),
-                        1.0,
-                        pitch,
-                    );
-                }
+                Self::clear_charged_projectiles(&mut held);
+                player.inventory().set_stack_in_hand(hand, held.clone());
 
                 let has_firework = projectiles
                     .iter()
@@ -702,7 +685,7 @@ impl CrossbowItem {
                 };
 
                 let is_creative = player.gamemode.load() == GameMode::Creative;
-                ProjectileWeaponItem::shoot_projectiles(
+                let shot = ProjectileWeaponItem::shoot_projectiles(
                     &world,
                     player.get_entity(),
                     &held,
@@ -713,7 +696,26 @@ impl CrossbowItem {
                     is_creative,
                     Self::shot_rotation,
                     false,
+                    hand,
+                    1.0,
+                    |index| {
+                        world.play_sound_fine(
+                            Sound::ItemCrossbowShoot,
+                            SoundCategory::Players,
+                            &player.position(),
+                            1.0,
+                            Self::shot_sound_pitch(index),
+                        );
+                    },
                 );
+                if shot == 0 {
+                    let current = player.inventory().get_stack_in_hand(hand);
+                    if current.are_equal(&held) {
+                        player.inventory().set_stack_in_hand(hand, loaded);
+                    }
+                    player.resync_container();
+                    return;
+                }
 
                 player.trigger_advancement(
                     crate::entity::player::advancement::trigger::AdvancementTrigger::ShotCrossbow {
@@ -721,11 +723,11 @@ impl CrossbowItem {
                     },
                 );
 
-                let durability_use: i32 = projectiles.iter().map(Self::durability_use).sum();
-
-                held.patch
-                    .retain(|(id, _)| *id != DataComponent::ChargedProjectiles);
-                player.inventory().set_stack_in_hand(hand, held.clone());
+                let durability_use: i32 = projectiles
+                    .iter()
+                    .take(shot)
+                    .map(Self::durability_use)
+                    .sum();
                 let slot = if hand == Hand::Left {
                     EquipmentSlot::OFF_HAND
                 } else {
