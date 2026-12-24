@@ -10,6 +10,7 @@ use pumpkin_data::entity::EntityStatus;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::optional_int::OptionalInt;
@@ -17,6 +18,7 @@ use pumpkin_util::{
     math::vector3::Vector3,
     random::{RandomGenerator, RandomImpl, get_seed, xoroshiro128::Xoroshiro},
 };
+use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 use std::sync::{
     RwLock,
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -141,6 +143,16 @@ impl FireworkRocketEntity {
         entity.remove();
     }
 
+    /// Vanilla looks at the feet and at the middle of the target.
+    fn sees(world: &World, from: Vector3<f64>, target: &Entity) -> bool {
+        let feet = target.pos.load();
+        [0.0, 0.5].into_iter().any(|part| {
+            let to = feet.add_raw(0.0, f64::from(target.height()) * part, 0.0);
+            let context = ClipContext::new(from, to, ClipBlock::Collider, ClipFluid::None);
+            world.clip(&context).is_miss()
+        })
+    }
+
     fn deal_explosion_damage(&self, world: &World) {
         let explosion_count = {
             let stack = self
@@ -194,7 +206,7 @@ impl FireworkRocketEntity {
             }
             let dist = dist_sq.sqrt();
             let damage = damage_amount * ((5.0 - dist) / 5.0).max(0.0).sqrt() as f32;
-            if damage > 0.0 {
+            if damage > 0.0 && Self::sees(world, rocket_pos, target_entity) {
                 let _ = target.damage_with_context(
                     target.as_ref(),
                     damage,
@@ -215,6 +227,34 @@ impl EntityBase for FireworkRocketEntity {
 
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
         Some(&self.entity.owner)
+    }
+
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put_int("Life", self.life.load(Ordering::Relaxed) as i32);
+        nbt.put_int("LifeTime", self.life_time.load(Ordering::Relaxed) as i32);
+        let item = self
+            .item_stack
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .to_nbt();
+        if let Some(item) = item {
+            nbt.put_compound("FireworksItem", item);
+        }
+        nbt.put_bool("ShotAtAngle", self.shot_at_angle.load(Ordering::Relaxed));
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        let number = |key| nbt.get_int(key).unwrap_or(0).max(0) as u32;
+        self.life.store(number("Life"), Ordering::Relaxed);
+        self.life_time.store(number("LifeTime"), Ordering::Relaxed);
+        *self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get_compound("FireworksItem")
+            .and_then(ItemStack::read_item_stack)
+            .unwrap_or_else(|| ItemStack::new(1, &Item::FIREWORK_ROCKET));
+        self.set_shot_at_angle(nbt.get_bool("ShotAtAngle").unwrap_or(false));
     }
 
     fn init_data_tracker(&self) {

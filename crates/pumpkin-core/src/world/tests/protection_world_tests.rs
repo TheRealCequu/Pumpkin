@@ -18,6 +18,7 @@ use pumpkin_data::{
     item_stack::ItemStack,
 };
 use pumpkin_inventory::Inventory;
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_world::world::BlockFlags;
 use uuid::Uuid;
@@ -29,7 +30,12 @@ use crate::{
         blocks::{piston::piston::PistonProps, sponge::SpongeBlock},
         entities::{BlockEntity, chest::ChestBlockEntity, hopper::HopperBlockEntity},
     },
-    entity::{EntityBase, item::ItemEntity, r#type::from_type},
+    entity::{
+        EntityBase,
+        item::ItemEntity,
+        projectile::firework_rocket::FireworkRocketEntity,
+        r#type::{from_type, load_entity},
+    },
     plugin::api::events::{
         block::{
             block_dispense::BlockDispenseEvent, block_dispense_armor::BlockDispenseArmorEvent,
@@ -621,5 +627,54 @@ async fn a_sticky_piston_that_may_not_pull_retracts_alone() -> TestResult {
     remove(&world, AT);
     refused.store(false, Ordering::Relaxed);
     assert_eq!(retract(), (&Block::MOVING_PISTON, &Block::AIR));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loaded_rocket_hurts_only_whom_it_sees() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (_server, world) = test_world(&folder).await?;
+    for y in 65..68 {
+        put(&world, BlockPos::new(6, y, 8), &Block::STONE);
+    }
+    let load = |entity_type, x, nbt: &NbtCompound| {
+        let entity = load_entity(entity_type, Vector3::new(x, 65.0, 8.5), nbt, &world);
+        assert!(world.spawn_entity(entity.clone()));
+        entity
+    };
+    let health = |entity: &Arc<dyn EntityBase>| {
+        entity
+            .get_living_entity()
+            .map(|living| living.health.load())
+    };
+    let seen = load(&EntityType::COW, 10.5, &NbtCompound::new());
+    let behind_the_wall = load(&EntityType::COW, 5.0, &NbtCompound::new());
+
+    let mut explosion = NbtCompound::new();
+    explosion.put_string("shape", "small_ball".to_owned());
+    let mut fireworks = NbtCompound::new();
+    fireworks.put_list("explosions", vec![explosion.into()]);
+    let mut components = NbtCompound::new();
+    components.put_compound("minecraft:fireworks", fireworks);
+    let mut item = NbtCompound::new();
+    item.put_string("id", "minecraft:firework_rocket".to_owned());
+    item.put_int("count", 1);
+    item.put_compound("components", components);
+    let mut nbt = NbtCompound::new();
+    nbt.put_int("LifeTime", 7);
+    nbt.put_compound("FireworksItem", item);
+    let rocket = load(&EntityType::FIREWORK_ROCKET, 8.5, &nbt);
+    let mut saved = NbtCompound::new();
+    rocket.write_custom_nbt(&mut saved);
+    assert_eq!(saved.get_int("LifeTime"), Some(7));
+
+    let full = health(&seen);
+    let rocket = rocket
+        .cast_any()
+        .downcast_ref::<FireworkRocketEntity>()
+        .ok_or("no rocket")?;
+    rocket.explode_and_remove(&world);
+    assert!(health(&seen) < full);
+    assert_eq!(health(&behind_the_wall), full);
     Ok(())
 }
