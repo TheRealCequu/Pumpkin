@@ -167,6 +167,15 @@ impl Server {
         }
     }
 
+    /// Whether `world.extra_worlds` names a world with this folder.
+    pub(super) fn is_listed_world(&self, path: &Path) -> bool {
+        let main = self.basic_config.get_world_path();
+        self.list_in_file(EXTRA_WORLDS).iter().any(|entry| {
+            let (name, _) = self.world_and_dimension(entry.trim());
+            super::world_storage_path(&main, Path::new(&name)).as_deref() == Some(path)
+        })
+    }
+
     /// What `world.extra_worlds` has this world under.
     pub(crate) fn extra_world_entry(&self, world: &World) -> Option<String> {
         let folder = world.extra_world_name()?;
@@ -257,6 +266,13 @@ mod tests {
         let gone = || server.worlds.load().len() == 1;
         command(&server, "phynix worlds unload Spawn", gone).await?;
         assert_eq!(names(), ["Spawn"]);
+
+        // A plugin must not make a new one while the files are gone.
+        let away = worlds.path().join("away");
+        std::fs::rename(&beside, &away)?;
+        let make = || server.create_world("Spawn".into(), Dimension::OVERWORLD);
+        assert!(make().is_err());
+        std::fs::rename(&away, &beside)?;
         command(&server, "phynix worlds forget Spawn", || names().is_empty()).await?;
         Ok(())
     }

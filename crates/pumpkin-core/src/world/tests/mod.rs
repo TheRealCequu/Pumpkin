@@ -656,6 +656,7 @@ async fn a_teleported_player_leaves_the_boat_and_a_teleported_boat_keeps_them()
     };
     assert!(run("rotate Notch 90 0"));
     assert!(run("tp @e[type=oak_boat] 5 194 5"));
+    server.tick();
     assert!(player.position().x < 6.0, "the player follows the boat");
     assert!(!run("tp Notch 12 194 12"));
     server.tick();

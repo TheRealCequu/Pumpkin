@@ -7799,6 +7799,22 @@ impl Player {
         }
     }
 
+    /// Whoever is in the world again doesn't have to be brought back to their old place in it.
+    pub(crate) fn forget_place_left_in(&self, world: &World) {
+        let mut left = self
+            .place_left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(place) = left.as_ref()
+            && let Some(server) = world.server.upgrade()
+            && server
+                .world_in(place)
+                .is_some_and(|there| there.uuid == world.uuid)
+        {
+            *left = place.get_compound(PLACE_LEFT).cloned();
+        }
+    }
+
     /// Teleports the player as soon as the respawn that is running is over. Returns false if there
     /// is none, or if its place is still open: then its events are the way to change it.
     pub fn teleport_after_respawn(

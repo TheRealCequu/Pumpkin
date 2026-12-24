@@ -410,5 +410,13 @@ async fn players_come_back_to_the_world_they_left() -> TestResult {
     let back = data.ok_or("no data")?;
     let pos: Vec<_> = back.get_list("Pos").ok_or("no place")?.iter().collect();
     assert_eq!(pos[0].extract_double(), Some(place.x));
+
+    // Once they went there by themselves, only their newest place counts.
+    arena.add_arriving_player(&player);
+    server
+        .player_data_storage
+        .extract_data_and_save_player(&player)?;
+    let (joined, _) = server.load_player_world(&profile.id).ok_or("no world")?;
+    assert!(Arc::ptr_eq(&joined, &main));
     Ok(())
 }

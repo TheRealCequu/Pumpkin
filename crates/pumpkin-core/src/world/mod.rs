@@ -5688,7 +5688,7 @@ impl World {
         static DATA_DRIVEN_BLOCKS: std::sync::OnceLock<Vec<BlockProperty>> =
             std::sync::OnceLock::new();
 
-        let level_info = server.level_info.load();
+        let level_info = self.level_info.load();
         let (rain_level, lightning_level) = {
             let weather = self
                 .weather
@@ -7753,6 +7753,7 @@ impl World {
 
     /// Starts tracking a player whose tab entry remains present during a dimension change.
     pub fn add_arriving_player(&self, player: &Arc<Player>) {
+        player.forget_place_left_in(self);
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
     }

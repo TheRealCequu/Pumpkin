@@ -371,7 +371,8 @@ pub fn teleport_player(request: TeleportPlayerRequest) -> CallResult<TeleportPla
     let cause = teleport_cause(&request.cause);
     let (yaw, pitch) = (Some(location.yaw), Some(location.pitch));
     if player.living_entity.health.load() <= 0.0 {
-        let teleported = player.teleport_after_respawn(position, yaw, pitch, world, cause);
+        let teleported =
+            player.teleport_after_respawn(position, yaw, pitch, Arc::clone(&world), cause);
         return Ok(TeleportPlayerResponse { teleported });
     }
 

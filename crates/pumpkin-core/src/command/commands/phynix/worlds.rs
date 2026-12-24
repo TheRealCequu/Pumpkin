@@ -131,7 +131,16 @@ fn done(what: &str, world: &str) -> TextComponent {
 }
 
 fn show(context: &CommandContext) -> i32 {
-    let server = context.server();
+    let source = context.source.clone();
+    context
+        .server()
+        .spawn_task(blocking(move || show_worlds(&source)));
+    context.server().worlds.load().len() as i32
+}
+
+/// Looks for the files of worlds, which can take a while.
+fn show_worlds(source: &CommandSource) {
+    let server = source.server();
     let regions = busiest(server);
     let target = f64::from(server.tick_rate_manager.tickrate());
     let worlds = server.worlds.load();
@@ -224,8 +233,7 @@ fn show(context: &CommandContext) -> i32 {
             "worlds create",
         )
         .back("")
-        .show(&context.source);
-    worlds.len() as i32
+        .show(source);
 }
 
 fn names(server: &Server) -> Vec<String> {
@@ -317,11 +325,14 @@ fn set_whole(context: &CommandContext, name: &str, whole: bool) -> i32 {
             To::Without(entry)
         };
         keep(source, WHOLE_WORLDS, to)?;
-        Ok(value(name).add_child(TextComponent::text(if whole {
-            " runs in one piece on a thread of its own after the next restart."
-        } else {
-            " is split into regions after the next restart."
-        })))
+        // The setting counts for all dimensions of an extra world.
+        Ok(
+            value(world.own_name()).add_child(TextComponent::text(if whole {
+                " runs in one piece on a thread of its own after the next restart."
+            } else {
+                " is split into regions after the next restart."
+            })),
+        )
     })
 }
 

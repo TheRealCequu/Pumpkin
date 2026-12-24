@@ -29,7 +29,7 @@ use crate::{
 };
 use arc_swap::ArcSwap;
 use connection_cache::{CachedBranding, CachedStatus};
-use extra_worlds::holds_world;
+use extra_worlds::{EXTRA_WORLDS, holds_world};
 use key_store::KeyStore;
 use pumpkin_config::settings::SettingsFile;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, Live, TelemetryConfig};
@@ -809,6 +809,12 @@ impl Server {
                 }
                 return Ok(world);
             }
+            if (!path.exists() || is_new_world(&path)) && self.is_listed_world(&path) {
+                return Err(format!(
+                    "{EXTRA_WORLDS} has '{}' in it, but its files are missing. `/phynix worlds forget` makes room for a new one",
+                    name.display()
+                ));
+            }
             let mut is_new = false;
             let lock = self.lock_world_folder(&path)?;
             let info = if let Some(info) = self.level_info_for_root(&path)? {
@@ -1557,13 +1563,15 @@ impl Server {
         dimension: &Dimension,
         extra_world: Option<&str>,
     ) -> Option<Arc<World>> {
-        let main = self.basic_config.get_world_path();
-        let path = match extra_world {
-            Some(name) => world_storage_path(&main, Path::new(name))?,
-            None => main,
-        };
-        self.find_world(&path, dimension)
-            .filter(|world| !world.is_unloading())
+        self.worlds
+            .load()
+            .iter()
+            .find(|world| {
+                world.dimension == *dimension
+                    && !world.is_unloading()
+                    && world.extra_world_name().as_deref() == extra_world
+            })
+            .cloned()
     }
 
     /// The world with the bed or the anchor of a player, if it is loaded.
@@ -1613,13 +1621,16 @@ impl Server {
         let Some(mut data) = data else {
             return Some((respawn_world, None));
         };
-        if let Some(left) = data.get_compound(PLACE_LEFT).cloned()
-            && let Some(world) = self.world_in(&left)
-        {
-            take_place(&mut data);
-            data.child_tags.remove(PLACE_LEFT);
-            data.child_tags.extend(left.child_tags);
-            return Some((world, Some(data)));
+        let mut place = data.get_compound(PLACE_LEFT);
+        while let Some(left) = place {
+            if let Some(world) = self.world_in(left) {
+                let left = left.clone();
+                take_place(&mut data);
+                data.child_tags.remove(PLACE_LEFT);
+                data.child_tags.extend(left.child_tags);
+                return Some((world, Some(data)));
+            }
+            place = left.get_compound(PLACE_LEFT);
         }
         if !data.has("Dimension") {
             return Some((respawn_world, Some(data)));
@@ -1629,13 +1640,20 @@ impl Server {
         }
         warn!("The world a player left in isn't loaded, so they join at the spawn");
         // Their coordinates mean nothing in another world, but they count again when it is back.
-        let left = take_place(&mut data);
-        data.put_compound(PLACE_LEFT, left);
+        let mut left = take_place(&mut data);
+        // Nobody wants to come back to where they died.
+        if data.get_float("Health").is_none_or(|health| health > 0.0) {
+            // An older place can be from another world that is missing too.
+            if let Some(older) = data.child_tags.remove(PLACE_LEFT) {
+                left.put(PLACE_LEFT, older);
+            }
+            data.put_compound(PLACE_LEFT, left);
+        }
         Some((respawn_world, Some(data)))
     }
 
     /// The world that player data is from, if it is loaded.
-    fn world_in(&self, data: &NbtCompound) -> Option<Arc<World>> {
+    pub(crate) fn world_in(&self, data: &NbtCompound) -> Option<Arc<World>> {
         let dimension = Dimension::from_name(data.get_string("Dimension")?)?;
         self.world_of_player(dimension, data.get_string(EXTRA_WORLD))
     }
