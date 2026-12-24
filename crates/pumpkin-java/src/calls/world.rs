@@ -39,7 +39,8 @@ use pumpkin_util::{
     math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
 };
 use pumpkin_world::{
-    chunk::io::Dirtiable, generation::generator::biome_finder::find_closest_biome_3d,
+    chunk::io::Dirtiable,
+    generation::generator::biome_finder::find_closest_biome_3d,
     level::UnloadHoldArea,
 };
 use tracing::error;
@@ -618,6 +619,14 @@ pub fn get_chunk_block_entities(
     })
 }
 
+/// With what plugins have stored on the block entity, as `PumpkinCustomData`.
+pub fn block_entity_to_java(mut nbt: NbtCompound) -> Vec<u8> {
+    if let Some(NbtTag::Compound(data)) = nbt.child_tags.remove("PumpkinCustomData") {
+        nbt.put_compound(BUKKIT_DATA, to_bukkit_data(&data));
+    }
+    Nbt::from(nbt).write().to_vec()
+}
+
 pub fn get_block_entity_nbt(
     request: world::GetBlockEntityNbtRequest,
 ) -> CallResult<world::GetBlockEntityNbtResponse> {
@@ -638,9 +647,9 @@ pub fn get_block_entity_nbt(
     });
     let nbt = nbt.map(|mut nbt| {
         if let Some(data) = world.custom_block_entity_data.get(&position) {
-            nbt.put_compound(BUKKIT_DATA, to_bukkit_data(&data));
+            nbt.put_compound("PumpkinCustomData", data.clone());
         }
-        Nbt::from(nbt).write().to_vec()
+        block_entity_to_java(nbt)
     });
     Ok(world::GetBlockEntityNbtResponse {
         exists: nbt.is_some(),
