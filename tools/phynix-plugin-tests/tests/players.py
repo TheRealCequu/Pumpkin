@@ -335,6 +335,7 @@ def players_who_left(t):
 @test(broken={"nobody changes anything": "the food of the client"})
 def changed_by_plugins(t):
     """Food, experience, flight and the place to respawn, changed by a plugin."""
+    t.console("difficulty easy")  # In peace the food fills up by itself.
     bot = t.bot("Changed")
     if not t.broken_by("nobody changes anything"):
         t.server.probe(f"game-mode {bot.name} ADVENTURE")
