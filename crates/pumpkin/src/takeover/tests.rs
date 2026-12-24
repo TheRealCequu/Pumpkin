@@ -26,7 +26,7 @@ fn old_server(properties: &str) -> TempDir {
     folder
 }
 
-fn level(version: i32) -> Vec<u8> {
+fn level_data(version: i32) -> NbtCompound {
     let mut data = NbtCompound::new();
     data.put_int("DataVersion", version);
     data.put_int("version", 19133);
@@ -36,24 +36,28 @@ fn level(version: i32) -> Vec<u8> {
     let mut values = NbtCompound::new();
     values.put_int("shop:owner", 1);
     data.put_compound("BukkitValues", values);
+    data
+}
+
+fn packed(data: NbtCompound) -> Vec<u8> {
     let mut root = NbtCompound::new();
     root.put_compound("Data", data);
     write_gzip_compound_tag_to_bytes(root).unwrap()
+}
+
+fn level(version: i32) -> Vec<u8> {
+    packed(level_data(version))
 }
 
 /// Of a Nether that was a world of its own, with rules of its own.
 fn nether_level() -> Vec<u8> {
     let mut rules = NbtCompound::new();
     rules.put_bool("minecraft:keep_inventory", true);
-    let mut data = NbtCompound::new();
-    data.put_int("DataVersion", 4671);
-    data.put_int("version", 19133);
+    let mut data = level_data(4671);
     data.put_byte("Difficulty", 3);
     data.put_bool("DifficultyLocked", true);
     data.put_compound("game_rules", rules);
-    let mut root = NbtCompound::new();
-    root.put_compound("Data", data);
-    write_gzip_compound_tag_to_bytes(root).unwrap()
+    packed(data)
 }
 
 fn refusal(folder: &TempDir) -> String {
