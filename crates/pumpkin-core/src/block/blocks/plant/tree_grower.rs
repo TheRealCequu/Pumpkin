@@ -284,9 +284,7 @@ impl TreeGrower {
         } else {
             self.trees
         };
-        let Some(key) = Self::pick(list, random) else {
-            return None;
-        };
+        let key = Self::pick(list, random)?;
         let sapling = [(*pos, state_id)];
         Self::remove_saplings(world, &sapling);
         if Self::place(world, key, *pos, random) {
