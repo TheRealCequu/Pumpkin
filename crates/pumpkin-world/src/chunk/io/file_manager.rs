@@ -2,7 +2,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -12,7 +12,7 @@ use pumpkin_util::math::vector2::Vector2;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use tokio::sync::{OnceCell, mpsc};
-use tracing::error;
+use tracing::{debug, error};
 use xxhash_rust::xxh64::xxh64;
 
 use crate::{
@@ -58,6 +58,8 @@ struct RegionEntry<R, D> {
     /// Milliseconds since the manager was created.
     last_used: AtomicU64,
     damage_copy: Mutex<DamageCopy>,
+    /// How many chunks were found damaged.
+    damaged: AtomicUsize,
 }
 
 /// The copy of a region file that has damaged chunks.
@@ -80,6 +82,7 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             hashes: (0..CHUNK_COUNT).map(|_| AtomicU64::new(0)).collect(),
             last_used: AtomicU64::new(now),
             damage_copy: Mutex::new(DamageCopy::None),
+            damaged: AtomicUsize::new(0),
         }
     }
 
@@ -207,12 +210,18 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         });
         match kept {
             Ok(()) => {
-                error!(
-                    "Chunk {} {} in {} is damaged and is made anew: {damage}",
-                    pos.x,
-                    pos.y,
-                    self.path.display()
-                );
+                let path = self.path.display();
+                // A whole region can be damaged, so after the first one only some lines count them.
+                match self.damaged.fetch_add(1, Ordering::Relaxed) + 1 {
+                    1 => error!(
+                        "Chunk {} {} in {path} is damaged and is made anew: {damage}",
+                        pos.x, pos.y
+                    ),
+                    count @ (10 | 100 | 1000) => {
+                        error!("{count} chunks in {path} are damaged and are made anew");
+                    }
+                    _ => debug!("Chunk {} {} in {path} is damaged: {damage}", pos.x, pos.y),
+                }
                 damage
             }
             Err(err) => ChunkReadingError::IoError(std::io::Error::other(format!(
