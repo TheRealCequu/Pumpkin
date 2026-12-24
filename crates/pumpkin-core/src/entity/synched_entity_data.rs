@@ -188,6 +188,9 @@ impl SynchedEntityData {
                     && buf.len() > before_len
                 {
                     has_any = true;
+                } else {
+                    // The start of a value alone would make the whole packet unreadable.
+                    buf.truncate(before_len);
                 }
             }
         }
@@ -235,6 +238,9 @@ impl SynchedEntityData {
                     && buf.len() > before_len
                 {
                     has_any = true;
+                } else {
+                    // The start of a value alone would make the whole packet unreadable.
+                    buf.truncate(before_len);
                 }
             }
         }

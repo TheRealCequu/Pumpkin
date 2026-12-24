@@ -6869,6 +6869,35 @@ mod tests {
 
         assert_eq!(bytes, [10, 17, 1, 28, 0xff, 0xcd, 0x5c, 0xab]);
     }
+
+    #[test]
+    fn an_effect_with_a_particle_of_its_own_has_no_color() {
+        let effect = |effect_type| {
+            EffectParticle::from_effect(&Effect {
+                effect_type,
+                duration: 200,
+                amplifier: 0,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            })
+        };
+        let data = crate::entity::synched_entity_data::SynchedEntityData::new();
+        let particles = [&StatusEffect::TRIAL_OMEN, &StatusEffect::REGENERATION].map(effect);
+        data.set(
+            tracked_data::living_entity::EFFECT_PARTICLES,
+            EffectParticles(particles.into()),
+        );
+        let bytes = data
+            .pack_dirty_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION)
+            .unwrap();
+        let trial_omen = Particle::TrialOmen as u8;
+        assert_eq!(
+            *bytes,
+            [10, 17, 2, trial_omen, 28, 0xff, 0xcd, 0x5c, 0xab, 0xff]
+        );
+    }
 }
 
 #[cfg(test)]
