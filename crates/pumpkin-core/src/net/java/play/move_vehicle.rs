@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::entity::player::FLOATING_MIN_RISE;
+use crate::plugin::player::{player_move::PlayerMoveEvent, player_teleport::TeleportCause};
 use pumpkin_protocol::java::client::play::CMoveVehicle;
 
 /// Vanilla `handleMoveVehicle` rejects a move beyond this much squared distance over the expected one.
@@ -12,7 +13,7 @@ impl JavaClient {
         &self,
         player: &Arc<Player>,
         packet: &SMoveVehicle,
-        server: &Server,
+        server: &Arc<Server>,
     ) {
         // A movement packet was received this tick — tracked for SClientTickEnd zeroing.
         self.received_movement_this_tick
@@ -77,6 +78,9 @@ impl JavaClient {
             self.send_vehicle_position(vehicle_entity);
             return;
         }
+        if !self.vehicle_may_move(player, vehicle.as_ref(), pos, packet, server) {
+            return;
+        }
         let old_y = old_pos.y;
         vehicle_entity.set_pos(pos);
         // Vanilla `handlePlayerKnownMovement`: the driver moves as its vehicle did.
@@ -132,6 +136,57 @@ impl JavaClient {
             );
         }
         chunker::update_position(player);
+    }
+
+    /// Asks plugins whether the player may steer the vehicle to `to`.
+    fn vehicle_may_move(
+        &self,
+        player: &Arc<Player>,
+        vehicle: &dyn crate::entity::EntityBase,
+        to: Vector3<f64>,
+        packet: &SMoveVehicle,
+        server: &Arc<Server>,
+    ) -> bool {
+        let entity = vehicle.get_entity();
+        let from = entity.pos.load();
+        let from_look = (entity.yaw.load(), entity.pitch.load());
+        let to_look = (packet.yaw, packet.pitch);
+        if (from == to && from_look == to_look)
+            || !server.plugin_manager.has_handlers::<PlayerMoveEvent>()
+        {
+            return true;
+        }
+        let world = player.world();
+        let event = server.plugin_manager.fire_blocking(
+            server,
+            PlayerMoveEvent::new(player.clone(), from, to, from_look, to_look),
+        );
+        // A listener may have taken the player off, or have teleported them or the vehicle.
+        if entity.pos.load() != from
+            || !Arc::ptr_eq(&player.world(), &world)
+            || !player.get_entity().rides_through(entity.entity_id)
+        {
+            return false;
+        }
+        if event.cancelled {
+            entity.set_pos(event.from);
+            entity.set_rotation(event.from_look.0, event.from_look.1);
+            crate::entity::position_riders(vehicle);
+            self.send_vehicle_position(entity);
+            chunker::update_position(player);
+            return false;
+        }
+        if event.to != to || event.to_look != to_look || !Arc::ptr_eq(&event.to_world, &world) {
+            player.teleport_with_cause(
+                event.to,
+                Some(event.to_look.0),
+                Some(event.to_look.1),
+                event.to_world,
+                TeleportCause::Plugin,
+            );
+            return false;
+        }
+        true
     }
 
     /// Vanilla `ClientboundMoveVehiclePacket.fromEntity`.
