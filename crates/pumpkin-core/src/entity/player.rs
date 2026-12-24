@@ -5613,6 +5613,7 @@ impl Player {
         self.send_permission_lvl_update();
 
         client_suggestions::send_commands(self, server, command_dispatcher);
+        self.check_status_bars(server);
     }
 
     pub fn can_use_game_master_blocks(&self) -> bool {

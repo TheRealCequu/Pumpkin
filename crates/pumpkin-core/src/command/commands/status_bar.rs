@@ -12,7 +12,7 @@ use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::player::Player;
 use crate::server::status::{Placement, StatusBar};
 
-const PERMISSION: &str = "pumpkin:command.statusbar";
+pub(crate) const PERMISSION: &str = "pumpkin:command.statusbar";
 const ARG_PLAYERS: &str = "players";
 
 struct ToggleExecutor {
@@ -31,7 +31,11 @@ impl ToggleExecutor {
         let mut count = 0;
         for player in players {
             count += 1;
-            let on = player.toggle_status_bar(self.bar, self.placement);
+            let own = context
+                .source
+                .player_or_err()
+                .is_ok_and(|source| source.gameprofile.id == player.gameprofile.id);
+            let on = player.toggle_status_bar(self.bar, self.placement, own);
             let state = if on { "on" } else { "off" };
             let name = player.gameprofile.name.clone();
             context.source.send_feedback(

@@ -429,7 +429,7 @@ mod tests {
     use pumpkin_data::{BlockDirection, dimension::Dimension, entity::EntityType};
     use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
     use pumpkin_util::math::vector3::Vector3;
-    use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos};
+    use pumpkin_util::math::position::BlockPos;
 
     #[test]
     fn hanging_block_inverts_hanging_position() {
