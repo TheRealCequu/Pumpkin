@@ -3126,6 +3126,7 @@ mod worldgen_tests {
             if let Ok(server) = server {
                 server.shutdown().await;
             }
+            ("dimensions/pack/deep/world/region/r.0.0.mca", true),
         }
         Ok(())
     }
@@ -3145,6 +3146,18 @@ mod worldgen_tests {
         let folder = tempfile::tempdir()?;
         let server = crate::entity::ai::test_support::server(&folder).await?;
         let path = folder.path().join("imported");
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_world_waits_for_the_disk_with_the_chunks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        std::os::unix::fs::symlink("/not/there", folder.path().join("region"))?;
+        let server = crate::entity::ai::test_support::server(&folder).await;
+        assert!(server.is_err());
+        assert!(!folder.path().join("level.dat").exists());
+        Ok(())
+    }
+
         let original = WorldGenSettings::new(Seed(125));
         write_world_gen_settings(&path, &original, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)?;
         let reopened = tokio::task::spawn_blocking({

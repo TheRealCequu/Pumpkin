@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{BufWriter, Cursor, Read, Seek, SeekFrom, Write},
+    io::{self, BufWriter, Cursor, ErrorKind, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -445,22 +445,44 @@ pub fn has_world_gen_settings(level_folder: &Path) -> bool {
     find_overworld_data_file(level_folder, "world_gen_settings.dat").is_some()
 }
 
+/// Whether something of a world is there, so that a new one would damage it. A folder that can't be
+/// read right now counts, as its chunks can be back at the next start.
 #[must_use]
-/// Whether something of a world is there, so that a new one would damage it.
 pub fn holds_a_world(folder: &Path) -> bool {
-    let files_in = |folder: PathBuf| match fs::read_dir(folder) {
-        Ok(files) => files.flatten().map(|file| file.path()).collect(),
-        Err(_) => Vec::new(),
-    };
-    let dimensions = files_in(folder.join("dimensions"))
-        .into_iter()
-        .flat_map(files_in);
     has_world_gen_settings(folder)
-        || ["", "DIM-1", "DIM1"]
-            .map(|dimension| folder.join(dimension))
-            .into_iter()
-            .chain(dimensions)
-            .any(|dimension| !files_in(dimension.join("region")).is_empty())
+        || may_have_files(&folder.join("region"))
+        || ["DIM-1", "DIM1", "dimensions"]
+            .iter()
+            .any(|dimensions| may_have_chunks(&folder.join(dimensions), 0))
+}
+
+fn may_have_chunks(folder: &Path, depth: usize) -> bool {
+    /// The name of a dimension can have several parts, but a link can also lead in circles.
+    const MAX_DEPTH: usize = 16;
+    let Ok(entries) = entries_of(folder) else {
+        return true;
+    };
+    depth > MAX_DEPTH
+        || entries.iter().any(|entry| {
+            if entry.ends_with("region") {
+                may_have_files(entry)
+            } else {
+                (entry.is_dir() || !entry.exists()) && may_have_chunks(entry, depth + 1)
+            }
+        })
+}
+
+fn may_have_files(folder: &Path) -> bool {
+    entries_of(folder).map_or(true, |entries| !entries.is_empty())
+}
+
+/// Nothing if the folder doesn't exist, but an error for a link that leads nowhere.
+fn entries_of(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(folder) {
+        Ok(entries) => entries.map(|entry| Ok(entry?.path())).collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound && !folder.is_symlink() => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
 }
 
 #[must_use]

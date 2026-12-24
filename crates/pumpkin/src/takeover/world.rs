@@ -28,7 +28,7 @@ use pumpkin_world::{
     },
     world_info::{
         MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION,
-        directory_lock::LOCK_FILE_NAME,
+        data_files::holds_a_world, directory_lock::LOCK_FILE_NAME,
     },
 };
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
@@ -39,6 +39,7 @@ use super::{
 };
 
 const LEVEL_DAT: &str = "level.dat";
+const LEVEL_DAT_BACKUP: &str = "level.dat_old";
 const NETHER: &str = "DIM-1";
 const END: &str = "DIM1";
 const CHUNKS_PER_REGION: usize = 32 * 32;
@@ -106,10 +107,7 @@ pub fn find(
         refuse_broken_link(&container.join(format!("{level_name}{part}")))?;
     }
     if !root.join(LEVEL_DAT).exists() {
-        if ["region", "dimensions"]
-            .iter()
-            .any(|part| root.join(part).exists())
-        {
+        if holds_a_world(&root) || root.join(LEVEL_DAT_BACKUP).exists() {
             return Err(format!("{} has no {LEVEL_DAT}", shown(folder, &root)));
         }
         if !report.is_new {

@@ -22,7 +22,7 @@ use pumpkin_util::text::{TextComponent, flame::SPARK};
 use pumpkin_wasm_host::WasmPluginLoader;
 use pumpkin_world::{
     CURRENT_BEDROCK_MC_PROTOCOL, CURRENT_BEDROCK_MC_VERSION,
-    world_info::directory_lock::DirectoryLock,
+    world_info::{data_files::holds_a_world, directory_lock::DirectoryLock},
 };
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
@@ -169,6 +169,15 @@ pub async fn run(options: DedicatedServerOptions) {
         match tokio::task::spawn_blocking(move || {
             pumpkin_world::chunk::io::converter::force_upgrade_world(&upgrade_dir, &anvil_cfg)
         })
+    // The upgrades below would change the chunks before the server finds out.
+    if !world_dir.join("level.dat").exists() && holds_a_world(&world_dir) {
+        fail(format!(
+            "{} has parts of a world, but no level.dat. Put it back from a copy, or move the \
+             folder aside to start a new world",
+            world_dir.display()
+        ));
+    }
+
         .await
         {
             Ok(Ok(stats)) => {
