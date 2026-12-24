@@ -174,20 +174,15 @@ impl PortalType {
         if let Some(player) = player
             && let Some(server) = current_level.server.upgrade()
         {
-            let respawn_dimension = player
+            let point = player
                 .respawn_point
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .map(|point| point.dimension.clone());
-            if let Some(dimension) = respawn_dimension
-                && server.get_loaded_world(&dimension).is_some()
-            {
-                if let Some(respawn) = player.calculate_respawn_point(false).await
-                    && let Some(respawn_world) = server.get_loaded_world(&respawn.dimension)
-                {
+                .clone();
+            if point.is_some_and(|point| server.world_of_respawn_point(&point).is_some()) {
+                if let Some(respawn) = player.calculate_respawn_point(false).await {
                     return Some(TeleportTransition {
-                        new_world: respawn_world,
+                        new_world: respawn.world,
                         position: respawn.position,
                         yaw: Some(respawn.yaw),
                         pitch: Some(respawn.pitch),

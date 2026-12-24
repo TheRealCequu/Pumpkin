@@ -32,13 +32,6 @@ pub enum PlayerDataError {
     Nbt(String),
 }
 
-pub(super) fn seconds_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 /// The data of a file, brought to the current version.
 fn decode(bytes: Vec<u8>) -> Result<NbtCompound, pumpkin_nbt::Error> {
     let mut nbt = read_gzip_compound_tag(io::Cursor::new(bytes))?;
@@ -51,6 +44,13 @@ fn decode(bytes: Vec<u8>) -> Result<NbtCompound, pumpkin_nbt::Error> {
         );
     }
     Ok(nbt)
+}
+
+pub(super) fn seconds_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 impl PlayerDataStorage {

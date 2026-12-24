@@ -474,6 +474,8 @@ const TRANSFER_WAIT: Duration = Duration::from_secs(10);
 
 /// The world a player left in, if it is not a dimension of the main one. Not a key of vanilla.
 pub(crate) const EXTRA_WORLD: &str = "PhynixWorld";
+/// The NBT key of [`Player::place_left`].
+pub(crate) const PLACE_LEFT: &str = "PhynixPlaceLeft";
 
 /// Vanilla `Player.getCurrentItemAttackStrengthDelay`. It counts ticks, so a slower server also has
 /// slower weapons.
@@ -822,11 +824,12 @@ impl Drop for Respawning {
 /// In [`Player::hits`]: the player leaves, and nothing hits them any more.
 const LEAVING: u32 = 1 << 31;
 
-struct RespawnMoves<'a>(&'a AtomicBool);
+struct RespawnMoves<'a>(&'a Player);
 
 impl Drop for RespawnMoves<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0.respawn_moves.store(false, Ordering::Release);
+        self.0.respawn_decided.store(false, Ordering::Release);
     }
 }
 
@@ -866,6 +869,9 @@ pub struct Player {
     pub respawn_point: std::sync::Mutex<Option<RespawnPoint>>,
     /// The player's last death location (vanilla `ServerPlayer.lastDeathLocation`).
     pub last_death_location: std::sync::Mutex<Option<(ResourceLocation, BlockPos)>>,
+    /// Where the player left in a world that wasn't loaded when they joined. They get back there
+    /// when they join and it is loaded.
+    place_left: std::sync::Mutex<Option<NbtCompound>>,
     /// The player's sleep status
     pub sleeping_since: AtomicCell<Option<u8>>,
     /// Head position of the bed the player is currently sleeping in.
@@ -1043,6 +1049,11 @@ pub struct Player {
     moving: tokio::sync::Mutex<()>,
     /// Whether it is a respawn that holds `moving`.
     respawn_moves: AtomicBool,
+    /// Whether plugins had their say about the place of the respawn that holds `moving`.
+    pub(crate) respawn_decided: AtomicBool,
+    /// Whether a teleport has moved the player away from the place they respawned at, although
+    /// the client doesn't know that place yet.
+    pub(crate) left_respawn_place: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
@@ -1323,6 +1334,7 @@ impl Player {
             // TODO: Send the CPlayerSpawnPosition packet when the client connects with proper values
             respawn_point: std::sync::Mutex::new(None),
             last_death_location: std::sync::Mutex::new(None),
+            place_left: std::sync::Mutex::new(None),
             sleeping_since: AtomicCell::new(None),
             sleeping_bed_pos: AtomicCell::new(None),
             sleeping_ignored: AtomicBool::new(false),
@@ -1421,6 +1433,8 @@ impl Player {
             hits: AtomicU32::new(0),
             moving: tokio::sync::Mutex::new(()),
             respawn_moves: AtomicBool::new(false),
+            respawn_decided: AtomicBool::new(false),
+            left_respawn_place: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
@@ -1879,6 +1893,8 @@ impl Player {
     // The connection task waits for in-flight rewards. A reward callback
     // can itself remove the player and must never wait for its own read permit.
     pub(crate) async fn save_on_disconnect(self: &Arc<Self>, server: &Arc<Server>) {
+        // From commands that found the player before they left the world.
+        self.run_tick_work();
         let pending = std::mem::take(&mut *self.pending_kills.write().await);
         if let Err(error) = self.save_with_kills(server, pending).await {
             pumpkin_world::chunk::io::write_failed(format_args!(
@@ -1980,6 +1996,8 @@ impl Player {
                 self.on_screen_closed(InventoryCloseReason::Disconnect);
             });
         }
+        // What plugins gave the player for closing the menu. No other tick comes for it.
+        self.run_tick_work();
 
         let vehicle = self.living_entity.entity.get_vehicle();
         if let Some(vehicle) = vehicle {
@@ -2872,12 +2890,14 @@ impl Player {
 
     pub fn set_respawn_point(
         &self,
-        dimension: Dimension,
+        world: &World,
         block_pos: BlockPos,
         yaw: f32,
         pitch: f32,
         forced: bool,
     ) -> bool {
+        let dimension = world.dimension.clone();
+        let extra_world = world.extra_world_name();
         if !forced
             && let Some(respawn_point) = self
                 .respawn_point
@@ -2885,6 +2905,7 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
             && dimension == respawn_point.dimension
+            && extra_world == respawn_point.extra_world
             && block_pos == respawn_point.position
         {
             return false;
@@ -2936,6 +2957,7 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RespawnPoint {
             dimension,
+            extra_world,
             position: final_block_pos,
             yaw,
             pitch,
@@ -2956,13 +2978,8 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             respawn_guard.clone()?
         };
-        let world = if self.world().dimension == respawn_point.dimension {
-            self.world()
-        } else if let Some(server) = self.world().server.upgrade() {
-            server.get_world_from_dimension(&respawn_point.dimension)
-        } else {
-            self.world()
-        };
+        let server = self.world().server.upgrade()?;
+        let world = server.world_of_respawn_point(&respawn_point)?;
         let pos = &respawn_point.position;
 
         // Ensure chunks around the spawn position are fetched
@@ -3039,7 +3056,7 @@ impl Player {
             position,
             yaw,
             pitch,
-            dimension: respawn_point.dimension,
+            world,
             place,
         })
     }
@@ -4518,12 +4535,12 @@ impl Player {
         // experience handling
         self.tick_experience();
         self.tick_health();
-        self.tick_recorded_scores();
         if self.respawn_requested.swap(false, Ordering::Relaxed)
             && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
             player.respawn_after_death();
         }
+        self.tick_recorded_scores();
         self.tick_raid_omen();
         self.tick_maps(server);
 
@@ -6905,6 +6922,9 @@ impl Player {
 
     /// Puts the client at the place of a respawn, which counted as a teleport when it began.
     pub(crate) fn finish_respawn(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        if self.left_respawn_place.load(Ordering::Acquire) {
+            return;
+        }
         let cause = TeleportCause::Spawn;
         let world = self.world();
         let Some((to_world, position, yaw, pitch)) =
@@ -7873,8 +7893,119 @@ impl Player {
         // A world change that already waits is older. One requested from now on comes after this.
         self.count_teleport_request();
         self.respawn_moves.store(true, Ordering::Release);
-        let _moves = RespawnMoves(&self.respawn_moves);
+        let _moves = RespawnMoves(self);
         self.world().respawn_player(self, false, respawning).await;
+    }
+
+    /// [`EntityBase::teleport_with_cause`]. With `seated` the player stays in their vehicle, because
+    /// it moves too or nobody moves.
+    pub(crate) fn teleport_on_seat(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: Arc<World>,
+        cause: TeleportCause,
+        seated: bool,
+    ) -> Option<Vector3<f64>> {
+        if Arc::ptr_eq(&world, &self.world()) {
+            // Same world
+            let (to_world, position, yaw, pitch) =
+                self.fire_teleport_event(&world, position, yaw, pitch, cause)?;
+            if !Arc::ptr_eq(&to_world, &world) {
+                return self
+                    .redirect_teleport(
+                        TeleportTransition::absolute(to_world, position, yaw, pitch),
+                        cause,
+                    )
+                    .then_some(position);
+            }
+            // Otherwise the vehicle would take the player back.
+            if !seated && let Some(vehicle) = self.get_entity().get_vehicle() {
+                let id = self.entity_id();
+                if !vehicle.get_entity().remove_passenger_before_teleport(id) {
+                    return None;
+                }
+            }
+            // Vanilla `ServerPlayer.teleportTo`.
+            if self.is_sleeping() {
+                self.stop_sleep_in_bed(true, true);
+            }
+            self.count_teleport_request();
+            self.left_respawn_place.store(true, Ordering::Release);
+            self.send_teleport(position, yaw, pitch, cause);
+            if cause == TeleportCause::EndGateway {
+                world.place_portal_ticket(BlockPos::floored_v(position));
+            }
+            Some(self.get_entity().pos.load())
+        } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
+            // No task on a closed connection, so the player stays where it is.
+            self.spawn_task(
+                player_arc.teleport_world_with_cause(world, position, yaw, pitch, cause),
+            )
+            .map(|_| position)
+        } else {
+            None
+        }
+    }
+
+    /// Whoever is in the world again doesn't have to be brought back to their old place in it.
+    pub(crate) fn forget_place_left_in(&self, world: &World) {
+        fn without(
+            mut place: NbtCompound,
+            gone: &dyn Fn(&NbtCompound) -> bool,
+        ) -> Option<NbtCompound> {
+            let older = place.child_tags.remove(PLACE_LEFT);
+            let older = older
+                .and_then(|older| older.extract_compound().cloned())
+                .and_then(|older| without(older, gone));
+            if gone(&place) {
+                return older;
+            }
+            if let Some(older) = older {
+                place.put_compound(PLACE_LEFT, older);
+            }
+            Some(place)
+        }
+        let Some(server) = world.server.upgrade() else {
+            return;
+        };
+        let mut left = self
+            .place_left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *left = left.take().and_then(|place| {
+            without(place, &|place| {
+                server
+                    .world_in(place)
+                    .is_some_and(|there| there.uuid == world.uuid)
+            })
+        });
+    }
+
+    /// Teleports the player as soon as the respawn that is running is over. Returns false if there
+    /// is none, or if its place is still open: then its events are the way to change it.
+    pub fn teleport_after_respawn(
+        self: &Arc<Self>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: Arc<World>,
+        cause: TeleportCause,
+    ) -> bool {
+        if !self.respawn_decided.load(Ordering::Acquire) {
+            return false;
+        }
+        let player = self.clone();
+        self.spawn_task(async move {
+            drop(player.moving.lock().await);
+            player.run_in_tick(move |player| {
+                if player.living_entity.health.load() > 0.0 {
+                    player.teleport_with_cause(position, yaw, pitch, world, cause);
+                }
+            });
+        })
+        .is_some()
     }
 
     pub async fn respawn(self: &Arc<Self>) {
@@ -10932,37 +11063,7 @@ impl EntityBase for Player {
         world: Arc<World>,
         cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
-        if Arc::ptr_eq(&world, &self.world()) {
-            // Same world
-            let (to_world, position, yaw, pitch) =
-                self.fire_teleport_event(&world, position, yaw, pitch, cause)?;
-            if !Arc::ptr_eq(&to_world, &world) {
-                return self
-                    .redirect_teleport(
-                        TeleportTransition::absolute(to_world, position, yaw, pitch),
-                        cause,
-                    )
-                    .then_some(position);
-            }
-            // Vanilla `ServerPlayer.teleportTo`.
-            if self.is_sleeping() {
-                self.stop_sleep_in_bed(true, true);
-            }
-            self.count_teleport_request();
-            self.send_teleport(position, yaw, pitch, cause);
-            if cause == TeleportCause::EndGateway {
-                world.place_portal_ticket(BlockPos::floored_v(position));
-            }
-            Some(self.get_entity().pos.load())
-        } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
-            // No task on a closed connection, so the player stays where it is.
-            self.spawn_task(
-                player_arc.teleport_world_with_cause(world, position, yaw, pitch, cause),
-            )
-            .map(|_| position)
-        } else {
-            None
-        }
+        self.teleport_on_seat(position, yaw, pitch, world, cause, false)
     }
 
     fn get_entity(&self) -> &Entity {
@@ -11188,6 +11289,14 @@ impl EntityBase for Player {
         if let Some(name) = world.extra_world_name() {
             nbt.put_string(EXTRA_WORLD, name);
         }
+        let place_left = self
+            .place_left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(place) = place_left {
+            nbt.put_compound(PLACE_LEFT, place);
+        }
 
         if let Some(respawn) = self
             .respawn_point
@@ -11217,6 +11326,9 @@ impl EntityBase for Player {
             respawn_compound.put_float("angle", respawn.yaw);
             respawn_compound.put_float("pitch", respawn.pitch);
             respawn_compound.put_bool("forced", respawn.force);
+            if let Some(name) = &respawn.extra_world {
+                respawn_compound.put_string(EXTRA_WORLD, name.clone());
+            }
             nbt.put_compound("respawn", respawn_compound);
         }
 
@@ -11430,6 +11542,9 @@ impl EntityBase for Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RespawnPoint {
                 dimension: dim,
+                extra_world: respawn_compound
+                    .get_string(EXTRA_WORLD)
+                    .map(ToString::to_string),
                 position: pos,
                 yaw,
                 pitch,
@@ -11450,12 +11565,18 @@ impl EntityBase for Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(RespawnPoint {
                 dimension: dim,
+                extra_world: None,
                 position: BlockPos(Vector3::new(x, y, z)),
                 yaw: 0.0,
                 pitch: 0.0,
                 force,
             });
         }
+        *self
+            .place_left
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            nbt.get_compound(PLACE_LEFT).cloned();
         // Vanilla `LastDeathLocation` is `{dimension: string, pos: [i32; 3]}`.
         *self
             .last_death_location
@@ -11592,6 +11713,8 @@ impl Abilities {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RespawnPoint {
     pub dimension: Dimension,
+    /// [`World::extra_world_name`] of its world.
+    pub extra_world: Option<String>,
     pub position: BlockPos,
     pub yaw: f32,
     pub pitch: f32,
@@ -11608,8 +11731,8 @@ pub struct CalculatedRespawnPoint {
     pub yaw: f32,
     /// The pitch rotation.
     pub pitch: f32,
-    /// The dimension to spawn in.
-    pub dimension: Dimension,
+    /// The world to spawn in.
+    pub world: Arc<World>,
     pub place: RespawnPlace,
 }
 

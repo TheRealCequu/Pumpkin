@@ -7,7 +7,7 @@ use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
 use crate::entity::NBTStorage;
 use crate::entity::player::simulated_player::SimulatedPlayer;
-use crate::entity::player::{CustomScoreboard, EXTRA_WORLD};
+use crate::entity::player::{CustomScoreboard, EXTRA_WORLD, PLACE_LEFT, RespawnPoint};
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
 use crate::net::chunk_cache::ChunkCache;
@@ -30,10 +30,12 @@ use crate::{
 };
 use arc_swap::ArcSwap;
 use connection_cache::{CachedBranding, CachedStatus};
+use extra_worlds::{EXTRA_WORLDS, holds_world};
 use key_store::KeyStore;
 use pumpkin_config::settings::SettingsFile;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, Live, TelemetryConfig};
 use pumpkin_data::{dimension::Dimension, translation};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_region::{Gate, Pause, StopError, Stopped, gate};
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_world::chunk::io::write_failed;
@@ -86,6 +88,7 @@ pub(crate) mod command_queue;
 mod connection_cache;
 pub(crate) mod debug_profiler;
 pub mod enchantment;
+pub(crate) mod extra_worlds;
 mod key_store;
 pub mod perf_profiler;
 pub mod recipe;
@@ -807,9 +810,11 @@ impl Server {
             })
     }
 
-    /// Returns the world holding the shared world spawn, falling back to the overworld.
+    /// Returns the world of `world.spawn_world`, or else the one holding the shared world spawn,
+    /// falling back to the overworld.
     pub fn find_respawn_dimension(&self) -> Arc<World> {
-        self.loaded_world_named(&self.level_info.load().spawn_dimension)
+        self.configured_spawn_world()
+            .or_else(|| self.loaded_world_named(&self.level_info.load().spawn_dimension))
             .unwrap_or_else(|| self.get_world_from_dimension(&Dimension::OVERWORLD))
     }
 
@@ -838,6 +843,12 @@ impl Server {
                     return Err(format!("world '{}' is still unloading", name.display()));
                 }
                 return Ok(world);
+            }
+            if (!path.exists() || is_new_world(&path)) && self.is_listed_world(&path) {
+                return Err(format!(
+                    "{EXTRA_WORLDS} has '{}' in it, but its files are missing. `/phynix worlds forget` makes room for a new one",
+                    name.display()
+                ));
             }
             let mut is_new = false;
             let lock = self.lock_world_folder(&path)?;
@@ -1291,17 +1302,7 @@ impl Server {
     pub(crate) fn saved_dimensions(&self, name: &str) -> Result<Vec<Dimension>, String> {
         let path = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
             .ok_or_else(|| "A world can't be called that.".to_string())?;
-        let saved: Vec<_> = [
-            Dimension::OVERWORLD,
-            Dimension::THE_NETHER,
-            Dimension::THE_END,
-        ]
-        .into_iter()
-        .filter(|dimension| {
-            let folder = Level::dimension_folder(&path, dimension);
-            folder.join("region").is_dir()
-        })
-        .collect();
+        let saved = extra_worlds::dimensions_in(&path);
         if saved.is_empty() && path.exists() {
             return Err(format!("The folder {name} has something else in it."));
         }
@@ -1465,6 +1466,7 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         AnvilLevelInfo::write_spawn(
             &world.folder_info.load(),
+            self.day_time_of_folder(&world.folder_info),
             &world.level.level_folder.root_folder,
         )
     }
@@ -1497,17 +1499,25 @@ impl Server {
         result.and(self.scoreboard.save(&self.basic_config.get_world_path()))
     }
 
+    /// The time in the loaded Overworld of a world folder.
+    fn day_time_of_folder(&self, folder: &Arc<ArcSwap<LevelData>>) -> Option<i64> {
+        self.worlds
+            .load()
+            .iter()
+            .find(|world| {
+                world.dimension == Dimension::OVERWORLD && Arc::ptr_eq(&world.folder_info, folder)
+            })
+            .map(|world| world.get_time_of_day())
+    }
+
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
         let _save = self
             .metadata_save
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut level_data = (**self.level_info.load()).clone();
-        if let Some(world) = self.worlds.load().iter().find(|world| {
-            world.dimension == Dimension::OVERWORLD
-                && Arc::ptr_eq(&world.folder_info, &self.level_info)
-        }) {
-            level_data.day_time = world.get_time_of_day();
+        if let Some(day_time) = self.day_time_of_folder(&self.level_info) {
+            level_data.day_time = day_time;
         }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
@@ -1623,6 +1633,29 @@ impl Server {
         result
     }
 
+    /// The loaded world that player data means. `extra_world` is [`World::extra_world_name`].
+    pub(crate) fn world_of_player(
+        &self,
+        dimension: &Dimension,
+        extra_world: Option<&str>,
+    ) -> Option<Arc<World>> {
+        self.worlds
+            .load()
+            .iter()
+            .find(|world| {
+                world.dimension == *dimension
+                    && !world.is_unloading()
+                    && world.extra_world_name().as_deref() == extra_world
+            })
+            .cloned()
+    }
+
+    /// The world with the bed or the anchor of a player, if it is loaded.
+    #[must_use]
+    pub fn world_of_respawn_point(&self, point: &RespawnPoint) -> Option<Arc<World>> {
+        self.world_of_player(&point.dimension, point.extra_world.as_deref())
+    }
+
     /// Adds a new player to the server.
     ///
     /// This function takes an `Arc<Client>` representing the connected client and performs the following actions:
@@ -1651,7 +1684,7 @@ impl Server {
     pub(crate) fn load_player_world(
         &self,
         id: &uuid::Uuid,
-    ) -> Option<(Arc<World>, Option<pumpkin_nbt::compound::NbtCompound>)> {
+    ) -> Option<(Arc<World>, Option<NbtCompound>)> {
         if self.worlds.load().is_empty() {
             return None;
         }
@@ -1664,30 +1697,42 @@ impl Server {
         let Some(mut data) = data else {
             return Some((respawn_world, None));
         };
-        if data.get_string("Dimension").is_none() {
+        let mut place = data.get_compound(PLACE_LEFT);
+        while let Some(left) = place {
+            if let Some(world) = self.world_in(left) {
+                let left = left.clone();
+                take_place(&mut data);
+                data.child_tags.remove(PLACE_LEFT);
+                data.child_tags.extend(left.child_tags);
+                return Some((world, Some(data)));
+            }
+            place = left.get_compound(PLACE_LEFT);
+        }
+        if !data.has("Dimension") {
             return Some((respawn_world, Some(data)));
         }
-        if let Some(world) = self.world_of_saved_player(&data) {
+        if let Some(world) = self.world_in(&data) {
             return Some((world, Some(data)));
         }
         warn!("The world a player left in isn't loaded, so they join at the spawn");
-        // Their coordinates mean nothing in another world.
-        data.child_tags
-            .retain(|key, _| !PLACE_OF_PLAYER.contains(&key.as_ref()));
+        // Their coordinates mean nothing in another world, but they count again when it is back.
+        let mut left = take_place(&mut data);
+        // Nobody wants to come back to where they died.
+        if data.get_float("Health").is_none_or(|health| health > 0.0) {
+            // An older place can be from another world that is missing too.
+            if let Some(older) = data.child_tags.remove(PLACE_LEFT) {
+                left.put(PLACE_LEFT, older);
+            }
+            data.put_compound(PLACE_LEFT, left);
+        }
         Some((respawn_world, Some(data)))
     }
 
-    /// The loaded world that a player was in when `data` was saved.
+    /// The world that player data is from, if it is loaded.
     #[must_use]
-    pub fn world_of_saved_player(&self, data: &pumpkin_nbt::NbtCompound) -> Option<Arc<World>> {
+    pub fn world_in(&self, data: &NbtCompound) -> Option<Arc<World>> {
         let dimension = Dimension::from_name(data.get_string("Dimension")?)?;
-        let main = self.basic_config.get_world_path();
-        let path = match data.get_string(EXTRA_WORLD) {
-            Some(name) => world_storage_path(&main, Path::new(name))?,
-            None => main,
-        };
-        self.find_world(&path, dimension)
-            .filter(|world| !world.is_unloading())
+        self.world_of_player(dimension, data.get_string(EXTRA_WORLD))
     }
 
     pub fn add_player(
@@ -2954,10 +2999,30 @@ fn is_new_world(folder: &Path) -> bool {
     })
 }
 
-/// What only counts in the world a player left in.
-const PLACE_OF_PLAYER: [&str; 4] = ["Pos", "Motion", "fall_distance", "RootVehicle"];
+/// What only counts in the world a player left in, and which world that is.
+const PLACE_OF_PLAYER: [&str; 7] = [
+    "Dimension",
+    EXTRA_WORLD,
+    "Pos",
+    "Rotation",
+    "Motion",
+    "fall_distance",
+    "RootVehicle",
+];
 
-/// Resolves a portable world name below `root`. The primary world also accepts its own name.
+/// Takes the place of a player out of their data.
+fn take_place(data: &mut NbtCompound) -> NbtCompound {
+    let mut place = NbtCompound::new();
+    for key in PLACE_OF_PLAYER {
+        if let Some(value) = data.child_tags.remove(key) {
+            place.put(key, value);
+        }
+    }
+    place
+}
+
+/// Resolves a portable world name below `root`. The primary world also accepts its own name, and
+/// a world in a folder next to it counts if there is nothing of that name below.
 /// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
 fn world_storage_path(root: &Path, name: &Path) -> Option<PathBuf> {
     let folder = world_folder(name);
@@ -2968,9 +3033,14 @@ fn world_storage_path(root: &Path, name: &Path) -> Option<PathBuf> {
         .file_name()
         .is_some_and(|name| folder == Path::new(name))
     {
-        Some(root.to_path_buf())
+        return Some(root.to_path_buf());
+    }
+    let below = root.join(&folder);
+    let beside = root.with_file_name(folder);
+    if !below.exists() && holds_world(&beside) {
+        Some(beside)
     } else {
-        Some(root.join(folder))
+        Some(below)
     }
 }
 

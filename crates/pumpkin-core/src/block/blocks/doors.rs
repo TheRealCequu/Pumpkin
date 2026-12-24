@@ -359,16 +359,12 @@ impl BlockBehaviour for DoorBlock {
             || block_receives_redstone_power(args.world, &other_pos);
 
         if door_props.powered != powered {
-            let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+            if !crate::block::blocks::redstone::may_switch(
                 args.world,
-                *args.position,
+                args.position,
                 block_state.id,
-                door_props.powered,
                 powered,
-            ) else {
-                return;
-            };
-            if door_props.powered == powered {
+            ) {
                 return;
             }
             if args.world.get_block_state_id(args.position) != block_state.id
@@ -464,7 +460,7 @@ impl BlockBehaviour for DoorBlock {
                 args.world.break_block(
                     &other_half_pos,
                     None,
-                    BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
+                    (args.flags & BlockFlags::SKIP_DROPS) | BlockFlags::NOTIFY_ALL,
                 );
             }
         }

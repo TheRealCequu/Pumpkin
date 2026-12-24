@@ -4790,13 +4790,17 @@ impl Entity {
         for passenger in passengers {
             let passenger_entity = passenger.get_entity();
             let passenger_old_position = passenger_entity.pos.load();
-            let Some(passenger_position) = passenger.teleport_with_cause(
-                position + (passenger_old_position - old_position),
-                yaw_delta.map(|delta| passenger_entity.yaw.load() + delta),
-                pitch_delta.map(|delta| passenger_entity.pitch.load() + delta),
-                world.clone(),
-                cause,
-            ) else {
+            let passenger_to = position + (passenger_old_position - old_position);
+            let yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
+            let pitch = pitch_delta.map(|delta| passenger_entity.pitch.load() + delta);
+            let world_to = world.clone();
+            let moved = match passenger.get_player() {
+                Some(player) => {
+                    player.teleport_on_seat(passenger_to, yaw, pitch, world_to, cause, true)
+                }
+                None => passenger.teleport_with_cause(passenger_to, yaw, pitch, world_to, cause),
+            };
+            let Some(passenger_position) = moved else {
                 if !entity.remove_passenger_before_teleport(passenger_entity.entity_id) {
                     entity.remove_passenger_on_disconnect(passenger_entity.entity_id);
                 }

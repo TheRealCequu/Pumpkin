@@ -375,7 +375,7 @@ pub fn get_saved_player(id: common::Uuid) -> CallResult<server::SavedPlayer> {
             .extend(plugin_data::to_bukkit(&custom).child_tags);
         data.put_compound("BukkitValues", values);
     }
-    if let Some(world) = server.world_of_saved_player(&data) {
+    if let Some(world) = server.world_in(&data) {
         let (most, least) = world.uuid.as_u64_pair();
         data.put_long("WorldUUIDMost", most.cast_signed());
         data.put_long("WorldUUIDLeast", least.cast_signed());

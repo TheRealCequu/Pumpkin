@@ -20,6 +20,7 @@ use super::*;
 use crate::{
     data::VanillaData,
     entity::ai::test_support::server_with,
+    entity::player::PLACE_LEFT,
     net::{ClientPlatform, PacketRateLimiter, PlayerConfig, java::JavaClient},
 };
 
@@ -392,8 +393,49 @@ async fn players_come_back_to_the_world_they_left() -> TestResult {
     }
 
     server.unload_world("arena").await?;
+    for (health, comes_back) in [(0.0, false), (20.0, true)] {
+        player.living_entity.health.store(health);
+        server
+            .player_data_storage
+            .extract_data_and_save_player(&player)?;
+        let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
+        assert!(Arc::ptr_eq(&joined, &main));
+        let data = data.ok_or("no data")?;
+        assert!(data.get_list("Pos").is_none());
+        assert_eq!(data.has(PLACE_LEFT), comes_back);
+    }
+
+    // Another world goes missing meanwhile.
+    crate::end_session(&server, &player).await;
+    let pit = server.create_world("pit".into(), Dimension::OVERWORLD)?;
+    let (player, _) = join()?;
+    player.living_entity.entity.world.store(pit);
+    server
+        .player_data_storage
+        .extract_data_and_save_player(&player)?;
+    server.unload_world("pit").await?;
+    crate::end_session(&server, &player).await;
+
+    // They play in the main world meanwhile.
+    let (player, _) = join()?;
+    assert!(Arc::ptr_eq(&player.world(), &main));
+    player.living_entity.entity.set_pos(Vector3::default());
+    server
+        .player_data_storage
+        .extract_data_and_save_player(&player)?;
+    let arena = server.create_world("arena".into(), Dimension::OVERWORLD)?;
     let (joined, data) = server.load_player_world(&profile.id).ok_or("no world")?;
+    assert!(Arc::ptr_eq(&joined, &arena));
+    let back = data.ok_or("no data")?;
+    let pos: Vec<_> = back.get_list("Pos").ok_or("no place")?.iter().collect();
+    assert_eq!(pos[0].extract_double(), Some(place.x));
+
+    // Once they went there by themselves, only their newest place counts.
+    arena.add_arriving_player(&player);
+    server
+        .player_data_storage
+        .extract_data_and_save_player(&player)?;
+    let (joined, _) = server.load_player_world(&profile.id).ok_or("no world")?;
     assert!(Arc::ptr_eq(&joined, &main));
-    assert!(data.ok_or("no data")?.get_list("Pos").is_none());
     Ok(())
 }

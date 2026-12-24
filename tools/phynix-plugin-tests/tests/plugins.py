@@ -303,6 +303,9 @@ def worldedit_chest(t):
 def worldguard_region(t):
     """What a stranger may not do in a region, each first without the region."""
     owner, guest = t.bot("Lord", op=True), t.bot("Thief", at=t.at(2, 2))
+    # EssentialsX gives a new player tools, and no fights in the first five seconds.
+    time.sleep(5)
+    t.console(f"clear {guest.name}")
     t.give(guest, 1, 64)
     t.chest(t.at(4, 2))
 
@@ -331,6 +334,19 @@ def worldguard_region(t):
         window = []
         act("open", lambda: window.append(guest.open(*t.at(4, 2), seconds=2)), lambda: window[0] is not None)
         guest.close()
+        lever = "minecraft:lever[face=floor,facing=north,powered={}]"
+        t.console("setblock {} {} {} {}".format(*t.at(3, 2), lever.format("false")))
+        act("use", lambda: guest.do("use_on", at=t.at(3, 2), face=1), lambda: t.server_block(t.at(3, 2), lever.format("true")))
+        t.put(owner, t.at(1, 3))
+        t.console("gamerule minecraft:natural_health_regeneration false")
+
+        def owner_health():
+            return t.query(f"data get entity {owner.name} Health", r"entity data: (.*)")
+
+        unhurt = owner_health()
+        seen = next(e for e in guest.entities("player") if e["name"] == owner.name)
+        act("hit", lambda: guest.do("attack", entity=seen["id"]), lambda: owner_health() != unhurt)
+        t.console("gamerule minecraft:natural_health_regeneration true")
         tag = f"cow{t.number}{prefix}"
         x, y, z = t.at(3, 1)
         t.console(f"summon minecraft:cow {x}.5 {y} {z}.5 {{NoAI:1b,Tags:[\"{tag}\"]}}")
@@ -362,7 +378,7 @@ def worldguard_region(t):
             lambda: t.server_block(t.at(7, -1), "minecraft:air"))
         return result, texts
 
-    names = ("break", "place", "open", "attack", "piston", "tnt")
+    names = ("break", "place", "open", "use", "hit", "attack", "piston", "tnt")
     before, _ = everything("a")
     t.need(t.equal("everything works without a region", dict.fromkeys(names, True), before))
     if not t.broken_by("no region"):
@@ -370,9 +386,10 @@ def worldguard_region(t):
         owner.command(f"/pos2 {t.x + 7},{t.y + 10},{t.z + 7}", "position set")
         member = "" if t.broken_by("the owner isn't in it") else f" {owner.name}"
         t.like("/rg define answers", "A new region has been made named", owner.command(f"rg define test{t.number}{member}", "region"))
+        t.like("/rg flag answers", "flag pvp set", owner.command(f"rg flag test{t.number} pvp deny", "flag pvp|rror"))
     after, texts = everything("b")
-    for name, verb in zip(names, ("break", "place", "open", "hurt", None, None)):
-        noun = {"break": "breaking", "place": "placing", "open": "opening", "attack": "attacking"}.get(name, f"a {name} from outside")
+    for name, verb in zip(names, ("break", "place", "open", "use", None, "hurt", None, None)):
+        noun = {"break": "breaking", "place": "placing", "open": "opening", "use": "using a lever", "hit": "hitting a player", "attack": "attacking"}.get(name, f"a {name} from outside")
         t.equal(f"{noun} is refused", False, after[name])
         if verb:
             t.like(f"the text for {noun}", r"Hey! Sorry, but you can't .* that( block)? here\.", texts[name])
