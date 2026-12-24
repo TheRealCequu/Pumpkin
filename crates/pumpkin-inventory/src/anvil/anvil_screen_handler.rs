@@ -69,6 +69,11 @@ impl Slot for AnvilResultSlot {
         (player.has_infinite_materials() || player.experience_level() >= cost) && cost > 0
     }
 
+    /// Like vanilla, a result can only be taken as a whole.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
+    }
+
     fn on_take_item(&self, player: &dyn InventoryPlayer, _stack: &ItemStack) {
         let cost = self.cost.load(Ordering::Relaxed);
         if !player.has_infinite_materials() {

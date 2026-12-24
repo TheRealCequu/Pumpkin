@@ -385,6 +385,11 @@ impl Slot for StonecutterOutputSlot {
         self.id.store(id as u8, Ordering::Relaxed);
     }
 
+    /// Like vanilla, a result can only be taken as a whole.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
+    }
+
     fn on_take_item(&self, player: &dyn InventoryPlayer, stack: &ItemStack) {
         player.increment_stat(
             StatisticCategory::Crafted,
