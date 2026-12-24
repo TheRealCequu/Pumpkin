@@ -731,6 +731,7 @@ impl<'a> Explosion<'a> {
         }
     }
 
+    #[expect(clippy::too_many_lines)]
     fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
         // Explosion is too small
         if self.power < 1.0e-5 {
@@ -738,16 +739,11 @@ impl<'a> Explosion<'a> {
         }
 
         let radius = self.power as f64 * 2.0;
-        let min_x = (self.pos.x - radius - 1.0).floor() as i32;
-        let max_x = (self.pos.x + radius + 1.0).floor() as i32;
-        let min_y = (self.pos.y - radius - 1.0).floor() as i32;
-        let max_y = (self.pos.y + radius + 1.0).floor() as i32;
-        let min_z = (self.pos.z - radius - 1.0).floor() as i32;
-        let max_z = (self.pos.z + radius + 1.0).floor() as i32;
-
+        let low = |at: f64| (at - radius - 1.0).floor();
+        let high = |at: f64| (at + radius + 1.0).floor();
         let search_box = BoundingBox::new(
-            Vector3::new(min_x as f64, min_y as f64, min_z as f64),
-            Vector3::new(max_x as f64, max_y as f64, max_z as f64),
+            Vector3::new(low(self.pos.x), low(self.pos.y), low(self.pos.z)),
+            Vector3::new(high(self.pos.x), high(self.pos.y), high(self.pos.z)),
         );
 
         let entities = world.get_all_at_box(&search_box);
@@ -760,12 +756,8 @@ impl<'a> Explosion<'a> {
 
         for entity_base in entities {
             let entity = entity_base.get_entity();
-            if entity_base.ignore_explosion(self, world) {
-                continue;
-            }
-
-            // Skip spectators (no damage, no knockback)
-            if entity_base.is_spectator() {
+            // Spectators get no damage and no knockback.
+            if entity_base.ignore_explosion(self, world) || entity_base.is_spectator() {
                 continue;
             }
 
@@ -799,6 +791,7 @@ impl<'a> Explosion<'a> {
                     .source
                     .is_none_or(|source| source.do_teams_allow_damage(entity_base.as_ref()))
             {
+                entity.last_damage_cancelled.store(false, Relaxed);
                 let damage =
                     calc.get_entity_damage_amount(self, entity_base.as_ref(), exposure as f32);
                 entity_base.damage_with_context(
@@ -809,6 +802,10 @@ impl<'a> Explosion<'a> {
                     self.source,
                     self.indirect_source(),
                 );
+                // A plugin spared it, so it isn't pushed either.
+                if entity.last_damage_cancelled.load(Relaxed) {
+                    continue;
+                }
             }
 
             // Calculate and apply knockback

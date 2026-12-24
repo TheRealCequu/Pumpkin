@@ -317,6 +317,21 @@ impl OldWorld {
             let end = target.join("dimensions/minecraft/the_end/data/minecraft");
             write_data(&end.join("ender_dragon_fight.dat"), version, fight)?;
         }
+        // What plugins have stored on the worlds.
+        for (dimension, level) in [
+            ("overworld", Some(level)),
+            ("the_nether", self.nether_level.as_ref()),
+            ("the_end", self.end_level.as_ref()),
+        ] {
+            if let Some(values) = level.and_then(|level| level.get_compound("BukkitValues")) {
+                let data = target
+                    .join("dimensions/minecraft")
+                    .join(dimension)
+                    .join("data");
+                let file = data.join("paper/persistent_data_container.dat");
+                write_data(&file, version, values.clone())?;
+            }
+        }
         Ok(())
     }
 

@@ -1,6 +1,8 @@
 """Commands of plugins and of the server: who runs them, with which name and right."""
 
 import re
+import socket
+import struct
 import time
 
 from testing import test
@@ -172,7 +174,13 @@ def commands_rights(t):
     t.check("no line of an error", [], t.server.bad_lines(), not t.server.bad_lines())
 
 
-@test(plugins=["LuckPerms"], broken={"nobody gives the right": "LuckPerms opens other commands"})
+@test(
+    plugins=["LuckPerms"],
+    broken={
+        "nobody gives the right": "LuckPerms opens other commands",
+        "nothing is denied": "LuckPerms takes a part of /phynix away",
+    },
+)
 def commands_luckperms(t):
     """Every right from LuckPerms opens the commands of the server, but never /phynix."""
     bot = t.bot("Star")
@@ -188,3 +196,51 @@ def commands_luckperms(t):
         t.equal("which the client does not know", [], bot.knows("phynix"))
     t.server.ask(f"lp user {bot.name} permission unset *", r"\[LP\].*nset")
     t.equal("the client forgets it", False, knows_soon(bot, "seed", False))
+    if t.server.is_paper:
+        return
+    admin = t.bot("Chief", op=True)
+    if not t.broken_by("nothing is denied"):
+        t.server.ask(f"lp user {admin.name} permission set phynix.command.phynix.config false", r"\[LP\].*Set")
+        knows_soon(admin, "phynix", True)
+    completed = admin.complete("/phynix ")
+    t.check("LuckPerms takes a part of /phynix away", "all but config", completed,
+            "config" not in completed and "plugins" in completed)
+    t.check("which then does nothing", "no setting", admin.command("phynix config list plugins", "."),
+            not admin.since(0, "dialog"))
+    mark = admin.mark()
+    admin.command("phynix plugins", ".")
+    t.equal("the other parts work", True, admin.wait("dialog", since=mark) is not None)
+
+
+@test(only="phynix", plugins=["LuckPerms"], alone=True, broken={"nothing is set": "the whitelist is still on"})
+def commands_after_a_restart(t):
+    """Who is an operator, the names of the plugins, and a whitelist that a plugin turned on."""
+    config = t.server.directory / "phynix.toml"
+    if not t.broken_by("nothing is set"):
+        t.server.probe("change-settings Hello 20 true SURVIVAL 0 20 false")
+    t.need(t.equal("the server stops", True, t.server.stop() is not None))
+    settings = re.sub(r"(?m)^default_op_level = .*", "default_op_level = 2", config.read_text())
+    query = f'[networking.query]\nenabled = true\naddress = "127.0.0.1:{t.server.port}"\n'
+    config.write_text(re.sub(r"\[networking\.query\]\n[^\[]*", query, settings))
+    t.need(t.equal("the server starts again", True, t.server.start()))
+    t.equal("the whitelist is still on", True, t.server.probe("settings")["whitelist"])
+    t.console("whitelist off")
+    guest, admin = t.bot("Guest"), t.bot("Admin", op=True)
+    t.like("everybody may use commands of level 2", "Seed", guest.command("seed", "Seed|nknown"))
+    t.equal("but is no operator for plugins", False, t.server.probe(f"player {guest.name}")["op"])
+    t.equal("whom /op made one is", True, t.server.probe(f"player {admin.name}")["op"])
+    t.like("/phynix stays closed", "nknown", guest.command("phynix", "nknown|Phynix"))
+    for name in ("plugins", "phynix plugins"):
+        t.like(f"/{name} shows the Java plugins", "LuckPerms", t.server.ask(name, "LuckPerms"))
+    t.like("a query too", "LuckPerms", asked(t.server.port))
+
+
+def asked(port):
+    """What the server answers to a full request of the query protocol."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(5)
+        client.connect(("127.0.0.1", port))
+        client.send(b"\xfe\xfd\x09\0\0\0\1")
+        challenge = int(client.recv(64)[5:].rstrip(b"\0"))
+        client.send(b"\xfe\xfd\0\0\0\0\1" + struct.pack(">i", challenge) + b"\0\0\0\0")
+        return client.recv(4096).decode("latin-1").replace("\0", " ")

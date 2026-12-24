@@ -26,6 +26,8 @@ service EntityCalls {
   rpc RemovePotionEffect(RemovePotionEffectRequest) returns (Success);
   rpc ChangePassenger(ChangePassengerRequest) returns (Success);
   rpc SwingHand(SwingHandRequest) returns (google.protobuf.Empty);
+  rpc AttackEntity(AttackEntityRequest) returns (Success);
+  rpc AnimateEntity(AnimateEntityRequest) returns (google.protobuf.Empty);
 }
 
 message Success {
@@ -107,6 +109,10 @@ message LivingState {
   int32 no_action_ticks = 6;
   int32 arrows = 7;
   int32 stingers = 8;
+  // The hand with the item in use: 1 is the main hand, 2 the other one, 0 none.
+  int32 using_hand = 9;
+  int32 using_ticks = 10;
+  float body_yaw = 11;
 }
 
 message AttributeModifier {
@@ -129,6 +135,8 @@ message EntityData {
   // The attributes are not in it.
   bytes nbt = 1;
   repeated Attribute attributes = 2;
+  // At the same moment. Not set if there is no such entity any more.
+  EntityState state = 3;
 }
 
 // Only what is set changes.
@@ -155,6 +163,12 @@ message ChangeEntityRequest {
   optional int32 stingers = 18;
   // An empty id takes the target away.
   patchbukkit.common.UUID target = 19;
+  optional int32 ticks_lived = 20;
+  // Only 0, which stops it.
+  optional int32 using_hand = 21;
+  // NBT with the new values in the persistent data container.
+  bytes persistent_data = 22;
+  repeated string removed_persistent_data = 23;
 }
 
 message SpawnEntityRequest {
@@ -226,4 +240,18 @@ message ChangePassengerRequest {
 message SwingHandRequest {
   patchbukkit.common.UUID uuid = 1;
   bool off_hand = 2;
+}
+
+message AttackEntityRequest {
+  patchbukkit.common.UUID uuid = 1;
+  patchbukkit.common.UUID target = 2;
+}
+
+message AnimateEntityRequest {
+  patchbukkit.common.UUID uuid = 1;
+  oneof what {
+    // The number in Bukkit's EntityEffect.
+    int32 status = 2;
+    float hurt_yaw = 3;
+  }
 }

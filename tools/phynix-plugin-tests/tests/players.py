@@ -290,9 +290,28 @@ def kept_for_players(t):
     t.check("the last visit", "after the first one", again, again["last"] >= first["first"])
 
 
+@test(broken={"they never came": "one who left"})
+def players_who_left(t):
+    """What plugins find about a player who is not here."""
+    bot = t.bot("Gone", at=t.at(2, 3))
+    name, place = bot.name, [int(value) for value in t.at(2, 3)]
+    t.server.probe(f"mark-player {name} 12")
+    bot.sync()
+    bot.leave()
+    time.sleep(1)
+    if t.broken_by("they never came"):
+        name = f"{name}x"
+    left = t.server.probe(f"gone-player {name}")
+    t.equal("one who left", {"online": False, "name": name, "playedBefore": True, "listed": True, "place": ["world", *place],
+                             "mark": 12, "times": True}, left)
+    nobody = t.server.probe("gone-player Nobody_was_here")
+    t.equal("one who was never here", [False, False], [nobody["playedBefore"], nobody["listed"]])
+
+
 @test(broken={"nobody changes anything": "the food of the client"})
 def changed_by_plugins(t):
     """Food, experience, flight and the place to respawn, changed by a plugin."""
+    t.console("difficulty easy")  # In peace the food fills up by itself.
     bot = t.bot("Changed")
     if not t.broken_by("nobody changes anything"):
         t.server.probe(f"game-mode {bot.name} ADVENTURE")

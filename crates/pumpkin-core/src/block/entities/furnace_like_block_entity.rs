@@ -501,6 +501,7 @@ macro_rules! impl_block_entity_for_cooking {
 
                 let bottom_items_is_empty = bottom_item.is_empty();
                 if self.is_burning() || !bottom_items_is_empty && !is_top_items_empty {
+                    let mut starts_fire = true;
                     if !self.is_burning() && can_accept_output {
                         let is_fast = matches!(
                             $recipe_kind,
@@ -513,7 +514,6 @@ macro_rules! impl_block_entity_for_cooking {
 
                         let mut burn_ticks = adjusted_fuel_ticks;
                         let mut burn_cancelled = false;
-                        let mut starts_fire = true;
                         let mut consumes_fuel = true;
                         if let Some(server) = world.server.upgrade() {
                             let mut burn_event = $crate::plugin::api::events::inventory::furnace_burn::FurnaceBurnEvent::new(
@@ -574,7 +574,7 @@ macro_rules! impl_block_entity_for_cooking {
                         }
                     }
 
-                    if self.is_burning() && can_accept_output {
+                    if self.is_burning() && starts_fire && can_accept_output {
                         let mut start_cancelled = false;
                         if self.get_cooking_time_spent() == 0 {
                             if let Some(server) = world.server.upgrade() {

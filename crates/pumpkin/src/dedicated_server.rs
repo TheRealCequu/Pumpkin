@@ -263,6 +263,9 @@ pub async fn run(options: DedicatedServerOptions) {
     }
     // These may wait for a tick while they load.
     let plugin_wait_time = pumpkin_server.init_plugins().await;
+    // Only now, because functions can use the commands of plugins.
+    let server = &pumpkin_server.server;
+    server.datapack_manager.warn_about_broken_functions(server);
 
     RunFolder::remove_leftovers(&exec_dir);
 

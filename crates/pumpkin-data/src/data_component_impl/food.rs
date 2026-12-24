@@ -23,8 +23,8 @@ pub struct FoodImpl {
 impl FoodImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let nutrition = compound.get_int("nutrition")?;
-        let saturation = compound.get_float("saturation")?;
+        let nutrition = compound.get_numeric_int("nutrition")?;
+        let saturation = compound.get_numeric_float("saturation")?;
         let can_always_eat = compound.get_bool("can_always_eat").unwrap_or(false);
         Some(Self {
             nutrition,
@@ -450,7 +450,9 @@ impl UseEffectsImpl {
         Some(Self {
             can_sprint: compound.get_bool("can_sprint").unwrap_or(false),
             interact_vibrations: compound.get_bool("interact_vibrations").unwrap_or(true),
-            speed_multiplier: compound.get_float("speed_multiplier").unwrap_or(0.2),
+            speed_multiplier: compound
+                .get_numeric_float("speed_multiplier")
+                .unwrap_or(0.2),
         })
     }
 }
@@ -543,7 +545,7 @@ impl VillagerFoodImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let nutrition = match data {
             NbtTag::Int(n) => *n,
-            NbtTag::Compound(c) => c.get_int("nutrition")?,
+            NbtTag::Compound(c) => c.get_numeric_int("nutrition")?,
             _ => return None,
         };
         Some(Self { nutrition })
@@ -575,7 +577,7 @@ impl UseCooldownImpl {
     }
     pub fn read_data(data: &NbtTag) -> Option<Self> {
         let compound = data.extract_compound()?;
-        let seconds = compound.get_float("seconds")?;
+        let seconds = compound.get_numeric_float("seconds")?;
         let cooldown_group = compound.get_string("cooldown_group").map(|s| s.to_string());
         Some(Self {
             seconds,
@@ -636,7 +638,7 @@ impl PotionContentsImpl {
         let potion_id = match compound.get("potion") {
             Some(NbtTag::String(name)) => Some(potion_id(name)?),
             // Older Pumpkin worlds have the number.
-            Some(id) => Some(id.extract_int()?),
+            Some(id) => Some(id.as_numeric_int()?),
             None => None,
         };
         let custom_color = compound.get_numeric_int("custom_color");
@@ -709,7 +711,7 @@ pub struct PotionDurationScaleImpl {
 }
 impl PotionDurationScaleImpl {
     pub fn read_data(data: &NbtTag) -> Option<Self> {
-        data.extract_float().map(|scale| Self { scale })
+        data.as_numeric_float().map(|scale| Self { scale })
     }
 }
 impl DataComponentImpl for PotionDurationScaleImpl {
@@ -729,8 +731,21 @@ impl Hash for PotionDurationScaleImpl {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataComponentImpl, PotionDurationScaleImpl};
+    use pumpkin_nbt::compound::NbtCompound;
+
+    use super::{DataComponentImpl, FoodImpl, NbtTag, PotionDurationScaleImpl};
     use crate::item::Item;
+
+    /// A command says `1.5` and not `1.5f`.
+    #[test]
+    fn any_kind_of_number_is_read() {
+        let mut food = NbtCompound::new();
+        food.put_byte("nutrition", 3);
+        food.put_double("saturation", 1.5);
+        let food =
+            FoodImpl::read_data(&NbtTag::Compound(food)).map(|f| (f.nutrition, f.saturation));
+        assert_eq!(food, Some((3, 1.5)));
+    }
 
     #[test]
     fn potion_duration_scale_round_trips_as_a_float() {
@@ -781,7 +796,7 @@ impl SuspiciousStewEffectsImpl {
                         let effect = tag.extract_compound()?;
                         Some(SuspiciousStewEffect {
                             effect: Cow::Owned(effect.get_string("id")?.to_owned()),
-                            duration: effect.get_int("duration").unwrap_or(160),
+                            duration: effect.get_numeric_int("duration").unwrap_or(160),
                         })
                     })
                     .collect(),

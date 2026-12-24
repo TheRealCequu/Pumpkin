@@ -500,6 +500,11 @@ impl Slot for LoomResultSlot {
         false
     }
 
+    /// Like vanilla, a result can only be taken as a whole.
+    fn take_stack(&self, _amount: u8) -> ItemStack {
+        self.inventory.remove_stack(self.index)
+    }
+
     fn on_take_item(&self, player: &dyn InventoryPlayer, _stack: &ItemStack) {
         self.input_inventory.remove_stack_specific(0, 1);
         self.input_inventory.remove_stack_specific(1, 1);

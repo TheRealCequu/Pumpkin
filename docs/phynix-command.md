@@ -50,11 +50,13 @@ A setting that your hosting panel passes as a start option wins over the file. T
 | `/phynix players` | Who is online, with ping, world and region |
 | `/phynix players show <name>` | One player, with buttons to teleport, kick, ban, make operator and whitelist |
 | `/phynix worlds` | The worlds and how fast they run |
-| `/phynix worlds load <name>` | Loads a world whose folder is there |
-| `/phynix worlds create <name>` | Makes a new world. For another dimension add it to the name: `foo the_nether` or `foo the_end` |
-| `/phynix worlds unload <name>` | Saves a world and takes it off the server. Its files stay |
+| `/phynix worlds load <name>` | Loads a world whose folder is next to the main world's or in it, now and at every start |
+| `/phynix worlds create <name>` | Makes a new world and loads it at every start. For another dimension add it to the name: `foo the_nether` or `foo the_end` |
+| `/phynix worlds unload <name>` | Saves a world and takes it off the server until the next start. `forget` keeps it off after that too. Its files stay |
 | `/phynix worlds save <name>` | Saves a world |
 | `/phynix worlds teleport <name>` | Takes you to its spawn |
+| `/phynix worlds whole <name>` | Runs it [in one piece](regions.md#whole-worlds) after a restart. `split` is the way back |
+| `/phynix worlds spawn <name>` | New players start there, and dead ones without a bed |
 | `/phynix regions` | The regions, the busiest first. [What a region is](regions.md) |
 | `/phynix regions teleport <number>` | Takes you to one |
 | `/phynix plugins` | The plugins. `load`, `unload` and `hotreload on` or `off` work as in `/plugin` |

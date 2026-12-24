@@ -171,19 +171,14 @@ impl BlockBehaviour for FenceGateBlock {
                 return;
             }
 
-            let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+            if !crate::block::blocks::redstone::may_switch(
                 args.world,
-                *args.position,
+                args.position,
                 block_state.id,
-                fence_gate_props.powered,
                 powered,
-            ) else {
-                return;
-            };
-            if powered == fence_gate_props.powered {
+            ) {
                 return;
             }
-
             let open_changed = powered != fence_gate_props.open;
             fence_gate_props.powered = powered;
             if open_changed {

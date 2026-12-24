@@ -2,7 +2,7 @@
 //!
 //! [`plugin_consent`]: super::plugin_consent
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering::Relaxed};
 
 use pumpkin_data::{BlockDirection, damage::DamageType, item_stack::ItemStack};
 use pumpkin_util::{
@@ -74,6 +74,7 @@ impl Hit<'_> {
             event
         });
         if event.as_ref().map_or(refused, |event| event.cancelled) {
+            target.last_damage_cancelled.store(true, Relaxed);
             return None;
         }
         if let Some(event) = event {
@@ -98,6 +99,7 @@ impl Hit<'_> {
             });
             if let Some(event) = event {
                 if event.cancelled {
+                    target.last_damage_cancelled.store(true, Relaxed);
                     return None;
                 }
                 amount = event.damage;
@@ -122,6 +124,7 @@ impl Hit<'_> {
             });
             if let Some(event) = event {
                 if event.cancelled {
+                    target.last_damage_cancelled.store(true, Relaxed);
                     return None;
                 }
                 amount = event.damage;

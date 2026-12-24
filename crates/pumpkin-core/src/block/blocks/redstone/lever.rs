@@ -115,6 +115,9 @@ impl LeverBlock {
 
         let mut lever_props = LeverLikeProperties::from_state_id(state);
         lever_props.powered = !lever_props.powered;
+        if !super::may_switch(world, block_pos, state, lever_props.powered) {
+            return;
+        }
         if world
             .set_block_state_if(
                 block_pos,

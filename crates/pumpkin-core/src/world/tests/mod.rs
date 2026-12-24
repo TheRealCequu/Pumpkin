@@ -6,6 +6,7 @@ mod menu_tests;
 mod protection_entity_tests;
 mod protection_tests;
 mod protection_world_tests;
+mod result_slot_tests;
 mod tnt_bench;
 
 #[tokio::test]
@@ -623,6 +624,47 @@ async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
     );
     server.tick();
     assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 2);
+
+    server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_teleported_player_leaves_the_boat_and_a_teleported_boat_keeps_them()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        command::CommandSender,
+        entity::{EntityBase, ai::test_support, r#type::from_type},
+    };
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::math::vector3::Vector3;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    let position = Vector3::new(8.5, 194.0, 8.5);
+    let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Notch")?;
+    player.get_entity().set_pos(position);
+    let boat = from_type(&EntityType::OAK_BOAT, position, &world, Uuid::new_v4());
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(
+        boat.get_entity()
+            .add_passenger(boat.clone(), player.clone())
+    );
+    let run = |command: &str| {
+        let source = CommandSender::Console.into_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        dispatcher.handle_command(&source, command);
+        player.get_entity().has_vehicle()
+    };
+    assert!(run("rotate Notch 90 0"));
+    assert!(run("tp @e[type=oak_boat] 5 194 5"));
+    server.tick();
+    assert!(player.position().x < 6.0, "the player follows the boat");
+    assert!(!run("tp Notch 12 194 12"));
+    server.tick();
+    assert!(player.position().x > 11.0);
 
     server.shutdown().await;
     Ok(())
@@ -4084,6 +4126,67 @@ async fn player_disconnect_releases_tickets_and_persists_chest_on_unload()
     Ok(())
 }
 
+/// The dimensions used to share one file, and closing a world didn't write it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn data_of_plugins_stays_with_its_world() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_nbt::{Nbt, compound::NbtCompound, tag::NbtTag};
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let open = || -> Result<_, Box<dyn std::error::Error>> {
+        Ok([
+            server.create_world("arena".into(), Dimension::OVERWORLD)?,
+            server.create_world("arena".into(), Dimension::THE_NETHER)?,
+        ])
+    };
+    let close = async || {
+        server.unload_world("arena").await?;
+        server.unload_world("arena").await
+    };
+    let owners = |worlds: &[Arc<crate::world::World>; 2]| {
+        worlds
+            .each_ref()
+            .map(|world| world.get_custom_data("shop", "owner"))
+    };
+    let [_, nether] = open()?;
+    let [root, of_nether] = [
+        &nether.level.level_folder.root_folder,
+        &nether.level.level_folder.dim_folder,
+    ]
+    .map(|folder| folder.join("pumpkin_custom_data.nbt"));
+    drop(nether);
+    close().await?;
+
+    let mut shop = NbtCompound::new();
+    shop.put_int("owner", 1);
+    let mut data = NbtCompound::new();
+    data.put_compound("shop", shop);
+    std::fs::write(root, Nbt::from(data).write())?;
+    let worlds = open()?;
+    assert_eq!(owners(&worlds), [Some(NbtTag::Int(1)), None]);
+    for (world, owner) in worlds.iter().zip([2, 3]) {
+        world.set_custom_data("shop", "owner", NbtTag::Int(owner));
+    }
+    drop(worlds);
+    close().await?;
+
+    let worlds = open()?;
+    let expected = [Some(NbtTag::Int(2)), Some(NbtTag::Int(3))];
+    assert_eq!(owners(&worlds), expected);
+    drop(worlds);
+    close().await?;
+
+    std::fs::write(&of_nether, b"\x0a\x03cut")?;
+    drop(open()?);
+    close().await?;
+    let kept = std::fs::read(of_nether.with_extension("nbt.damaged"))?;
+    assert_eq!(kept, b"\x0a\x03cut");
+    server.shutdown().await;
+    Ok(())
+}
+
 /// The second breaker comes while the first one still drops the loot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_block_broken_by_two_at_once_drops_once() -> Result<(), Box<dyn std::error::Error>> {
@@ -4227,6 +4330,15 @@ async fn a_gift_waits_for_the_tick_of_the_player() -> Result<(), Box<dyn std::er
         drop(tick);
     });
     assert_eq!(gold(), 0);
+
+    // No tick comes any more, but the player isn't saved yet.
+    player.end_ticks().await;
+    std::thread::scope(|scope| {
+        scope.spawn(give);
+    });
+    assert_eq!(gold(), 0);
+    player.remove().await;
+    assert_eq!(gold(), 3);
     server.shutdown().await;
     Ok(())
 }
@@ -4375,5 +4487,31 @@ async fn forced_chunks_are_saved_one_save_after_the_other() -> Result<(), Box<dy
         .collect();
     assert_eq!(saved, [chunk]);
     world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_portal_stands_on_open_ground() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use crate::world::portal::nether::NetherPortal;
+    use pumpkin_data::{Block, block_properties::HorizontalAxis, dimension::Dimension};
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_world::world::BlockFlags;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    for x in 5..=8 {
+        for z in 5..=7 {
+            let floor = BlockPos::new(x, 80, z);
+            world.set_block_state(&floor, Block::STONE.default_state.id, BlockFlags::empty());
+        }
+    }
+    let near = BlockPos::new(8, 90, 8);
+    let place = NetherPortal::find_safe_location(&world, near, HorizontalAxis::X);
+    assert_eq!(place.lower_corner, BlockPos::new(6, 81, 6));
+    assert!(!place.is_fallback);
+    server.shutdown().await;
     Ok(())
 }

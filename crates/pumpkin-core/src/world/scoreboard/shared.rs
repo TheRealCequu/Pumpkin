@@ -9,8 +9,9 @@ use pumpkin_world::world_info::WorldInfoError;
 use pumpkin_world::world_info::data_files::{take_saved_data, write_saved_data};
 use uuid::Uuid;
 
+use super::criteria::ObjectivesByCriterion;
 use super::saved::SAVE_FILE;
-use super::{Scoreboard, Team, TeamsByMember};
+use super::{Criterion, ScoreChange, Scoreboard, ScoreboardTarget, Team, TeamsByMember};
 
 /// The scoreboard of the server.
 ///
@@ -21,6 +22,8 @@ pub struct SharedScoreboard {
     board: Mutex<Scoreboard>,
     /// Follows `board`, written with it locked.
     teams: ArcSwap<TeamsByMember>,
+    /// Like `teams`, because statistics grow all the time and rarely belong to an objective.
+    criteria: ArcSwap<ObjectivesByCriterion>,
     /// Whether there is something that is not in the file.
     changed: AtomicBool,
     saving: Mutex<()>,
@@ -35,6 +38,7 @@ impl SharedScoreboard {
         .unwrap_or_default();
         Self {
             teams: ArcSwap::from_pointee(board.teams_by_member()),
+            criteria: ArcSwap::from_pointee(board.objectives_by_criterion()),
             board: Mutex::new(board),
             ..Self::default()
         }
@@ -54,6 +58,7 @@ impl SharedScoreboard {
         let guard = |board| ScoreboardGuard {
             board,
             teams: &self.teams,
+            criteria: &self.criteria,
             changed: &self.changed,
         };
         self.board
@@ -65,6 +70,32 @@ impl SharedScoreboard {
 
     pub fn lock_ignore_poison(&self) -> ScoreboardGuard<'_> {
         self.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Vanilla `Scoreboard.forAllObjectives`: changes the scores of `holder` that this counts for.
+    pub(crate) fn score(
+        &self,
+        target: &impl ScoreboardTarget,
+        criterion: Criterion,
+        holder: &str,
+        change: ScoreChange,
+    ) {
+        let criteria = self.criteria.load();
+        let Some(objectives) = criteria.get(&criterion) else {
+            return;
+        };
+        let mut board = self.lock_ignore_poison();
+        for objective in objectives {
+            let old = board.get_score_value(holder, objective);
+            let new = match change {
+                ScoreChange::Add(amount) => old.unwrap_or(0).wrapping_add(amount),
+                ScoreChange::Set(value) => value,
+            };
+            // Somebody can have removed the objective in the meantime.
+            if old != Some(new) && board.get_objective(objective).is_some() {
+                board.set_score_value(target, holder, objective, new);
+            }
+        }
     }
 
     /// The team of a player, as of the last time the lock was released.
@@ -88,6 +119,7 @@ impl SharedScoreboard {
 pub struct ScoreboardGuard<'a> {
     board: MutexGuard<'a, Scoreboard>,
     teams: &'a ArcSwap<TeamsByMember>,
+    criteria: &'a ArcSwap<ObjectivesByCriterion>,
     changed: &'a AtomicBool,
 }
 
@@ -110,6 +142,10 @@ impl Drop for ScoreboardGuard<'_> {
     fn drop(&mut self) {
         if std::mem::take(&mut self.board.teams_changed) {
             self.teams.store(Arc::new(self.board.teams_by_member()));
+        }
+        if std::mem::take(&mut self.board.criteria_changed) {
+            self.criteria
+                .store(Arc::new(self.board.objectives_by_criterion()));
         }
     }
 }

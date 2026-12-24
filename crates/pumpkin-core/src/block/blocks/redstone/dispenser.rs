@@ -257,15 +257,16 @@ impl BlockBehaviour for DispenserBlock {
         if powered == props.triggered {
             return;
         }
-        let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
-            args.world,
-            *args.position,
-            state_id,
-            props.triggered,
-            powered,
-        ) else {
+        if powered != props.triggered
+            && !crate::block::blocks::redstone::may_switch(
+                args.world,
+                args.position,
+                state_id,
+                powered,
+            )
+        {
             return;
-        };
+        }
 
         if powered && !props.triggered {
             props.triggered = true;

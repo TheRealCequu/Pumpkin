@@ -1191,6 +1191,12 @@ impl Slot for ResultSlot {
                 }
             }
         }
+        // A plugin can have put something there without any ingredient, or one that comes back.
+        self.update_stack(&mut |result| {
+            result.clear();
+            true
+        });
+        self.state.forget_inputs();
         self.refill_output();
         self.mark_dirty();
     }
@@ -1338,6 +1344,11 @@ impl ScreenHandler for CraftingTableScreenHandler {
     }
     fn result_slot(&self) -> Option<usize> {
         Some(0)
+    }
+
+    fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
+        // This slot can't be set, it looks at the grid instead.
+        self.get_behaviour().slots[0].set_stack(ItemStack::EMPTY.clone());
     }
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {
         let slot = self.get_behaviour().slots[slot_index as usize].clone();

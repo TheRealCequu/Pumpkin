@@ -43,20 +43,21 @@ fn yaw_pitch_facing_position(
 fn rotate_entity(target: &Arc<dyn EntityBase>, yaw: f32, pitch: f32) {
     let entity = target.get_entity();
     let clamped_pitch = pitch.clamp(-90.0, 90.0);
-    if target.get_player().is_none() {
+    let Some(player) = target.get_player() else {
         entity.set_rotation(yaw, clamped_pitch);
         return;
-    }
+    };
     // TODO: vanilla sends `ClientboundPlayerRotationPacket` here, without a teleport, so no
     // `PlayerTeleportEvent` fires.
     let pos = entity.pos.load();
     let world = entity.world.load_full();
-    target.teleport_with_cause(
+    player.teleport_on_seat(
         pos,
         Some(yaw),
         Some(clamped_pitch),
         world,
         TeleportCause::Command,
+        true,
     );
 }
 

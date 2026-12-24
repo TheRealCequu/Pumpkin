@@ -14,8 +14,8 @@ use pumpkin_nbt::{
 
 use crate::host::ffi::CallResult;
 
-/// Empty if there is no data.
-pub fn write(ours: &NbtCompound) -> Vec<u8> {
+/// The data in Bukkit's form.
+pub fn to_bukkit(ours: &NbtCompound) -> NbtCompound {
     let mut data = NbtCompound::new();
     for (name, value) in &ours.child_tags {
         match value {
@@ -28,6 +28,12 @@ pub fn write(ours: &NbtCompound) -> Vec<u8> {
             _ => {}
         }
     }
+    data
+}
+
+/// Empty if there is no data.
+pub fn write(ours: &NbtCompound) -> Vec<u8> {
+    let data = to_bukkit(ours);
     if data.is_empty() {
         return Vec::new();
     }
