@@ -2,6 +2,7 @@ package phynix.probe;
 
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -130,6 +131,7 @@ final class ItemProbe implements Listener {
             case "menu" -> menus.get(parts[1]);
             case "player" -> Bukkit.getPlayerExact(parts[1]).getInventory();
             case "ender" -> Bukkit.getPlayerExact(parts[1]).getEnderChest();
+            case "entity" -> ((InventoryHolder) Bukkit.getEntity(UUID.fromString(parts[1]))).getInventory();
             case "block" -> ((Container) Bukkit.getWorld(parts[1])
                 .getBlockAt(Integer.parseInt(parts[2]), Integer.parseInt(parts[3]), Integer.parseInt(parts[4]))
                 .getState()).getInventory();

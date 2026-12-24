@@ -5,6 +5,7 @@ use std::sync::{Arc, PoisonError};
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
     plugin::{
+        block::crafter_craft::CrafterCraftEvent,
         enchantment::{EnchantItemEvent, PrepareItemEnchantEvent},
         entity::entity_pickup_item::EntityPickupItemEvent,
         inventory::{
@@ -14,6 +15,7 @@ use pumpkin_core::{
             inventory_creative::InventoryCreativeEvent, inventory_drag::InventoryDragEvent,
             inventory_move_item::InventoryMoveItemEvent, inventory_open::InventoryOpenEvent,
             inventory_pickup_item::InventoryPickupItemEvent, menu_result::MenuResultEvent,
+            trade_select::TradeSelectEvent,
         },
         player::{
             inventory_close::{InventoryCloseEvent, InventoryCloseReason},
@@ -21,7 +23,9 @@ use pumpkin_core::{
             player_attempt_pickup_item::PlayerAttemptPickupItemEvent,
             player_drop_item::PlayerDropItemEvent,
             player_pickup_arrow::PlayerPickupArrowEvent,
+            player_recipe_book_click::PlayerRecipeBookClickEvent,
             player_swap_hands::PlayerSwapHandItemsEvent,
+            player_take_lectern_book::PlayerTakeLecternBookEvent,
         },
     },
     world::World,
@@ -122,6 +126,34 @@ pub const EVENTS: &[Connection] = &[
         listen::<MenuResultEvent>,
     ),
     (
+        "com.destroystokyo.paper.event.inventory.PrepareResultEvent",
+        listen::<MenuResultEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.PrepareInventoryResultEvent",
+        listen::<MenuResultEvent>,
+    ),
+    (
+        "org.bukkit.event.inventory.TradeSelectEvent",
+        listen::<TradeSelectEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerTakeLecternBookEvent",
+        listen::<PlayerTakeLecternBookEvent>,
+    ),
+    (
+        "com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent",
+        listen::<PlayerRecipeBookClickEvent>,
+    ),
+    (
+        "org.bukkit.event.player.PlayerRecipeBookClickEvent",
+        listen::<PlayerRecipeBookClickEvent>,
+    ),
+    (
+        "org.bukkit.event.block.CrafterCraftEvent",
+        listen::<CrafterCraftEvent>,
+    ),
+    (
         "org.bukkit.event.enchantment.PrepareItemEnchantEvent",
         listen::<PrepareItemEnchantEvent>,
     ),
@@ -181,6 +213,10 @@ fn window(
         id: id.into(),
         r#type: window_type.map(|window_type| window_type as u32),
         place: position.map(|position| place(&player.world(), position)),
+        entity: player
+            .shown_entity(id, window_type)
+            .and_then(|entity| player.world().get_entity_by_id(entity))
+            .map(|entity| entity.get_entity().entity_uuid.into()),
     }
 }
 
@@ -481,6 +517,84 @@ impl JavaEvent for MenuResultEvent {
         if let Data::MenuResult(data) = data {
             take_item(&mut self.result, data.result.as_ref());
             self.repair_cost = data.repair_cost;
+        }
+    }
+}
+
+impl JavaEvent for TradeSelectEvent {
+    fn to_java(&self) -> Option<Event> {
+        let window = current_window(&self.player);
+        (window.r#type == Some(WindowType::Merchant as u32)).then(|| Event {
+            cancelled: self.cancelled,
+            data: Some(Data::TradeSelect(events::TradeSelectEvent {
+                player_uuid: Some(self.player.gameprofile.id.into()),
+                window: Some(window),
+                index: self.slot_index.into(),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _data: Data) {
+        self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for PlayerTakeLecternBookEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::PlayerTakeLecternBook(
+                events::PlayerTakeLecternBookEvent {
+                    player_uuid: Some(self.player.gameprofile.id.into()),
+                    window: Some(current_window(&self.player)),
+                },
+            )),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, _data: Data) {
+        self.cancelled = cancelled;
+    }
+}
+
+impl JavaEvent for PlayerRecipeBookClickEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::PlayerRecipeBookClick(
+                events::PlayerRecipeBookClickEvent {
+                    player_uuid: Some(self.player.gameprofile.id.into()),
+                    recipe: self.recipe_id.contains(':').then(|| self.recipe_id.clone()),
+                    grid: self.grid.iter().map(itemstack::to_java).collect(),
+                    make_all: self.make_all,
+                },
+            )),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::PlayerRecipeBookClick(data) = data {
+            self.make_all = data.make_all;
+        }
+    }
+}
+
+impl JavaEvent for CrafterCraftEvent {
+    fn to_java(&self) -> Option<Event> {
+        Some(Event {
+            cancelled: self.cancelled,
+            data: Some(Data::CrafterCraft(events::CrafterCraftEvent {
+                block: Some(place(&self.world, self.block_pos)),
+                result: Some(itemstack::to_java(&self.result)),
+            })),
+        })
+    }
+
+    fn apply(&mut self, cancelled: bool, data: Data) {
+        self.cancelled = cancelled;
+        if let Data::CrafterCraft(data) = data {
+            take_item(&mut self.result, data.result.as_ref());
         }
     }
 }

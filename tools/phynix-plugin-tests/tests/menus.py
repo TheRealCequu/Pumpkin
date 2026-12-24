@@ -1,5 +1,7 @@
 """Menus of plugins: what a click says and does, and that no item is lost or doubled."""
 
+import struct
+import uuid
 from collections import Counter
 
 from testing import test
@@ -265,6 +267,68 @@ def menu_invsee(t):
     guard.close()
     t.equal("nobody doubles their own items", {"stone": 10, "dirt": 5}, total(t, f"player:{guard.name}"))
     t.equal("the client agrees", {"stone": 10, "dirt": 5}, held(guard))
+
+
+@test(broken={"nobody cancels": "a cancelled click"})
+def menu_mount(t):
+    """The bags of a donkey that a player rides: plugins hear of each click and can forbid it."""
+    bot = t.bot("Rider", op=True)
+    probe = t.server.probe
+    log = lambda: probe(f"menu-log {bot.name}")
+    x, y, z = t.at(2)
+    donkey = uuid.uuid4()
+    number = [part - (part >> 31 << 32) for part in struct.unpack(">4I", donkey.bytes)]
+    t.console(f"summon minecraft:donkey {x} {y} {z} {{Tame:1b,ChestedHorse:1b,NoAI:1b,UUID:[I;{','.join(map(str, number))}],"
+              "Items:[{Slot:0b,id:'minecraft:stone',count:10},{Slot:1b,id:'minecraft:dirt',count:5}],"
+              "equipment:{saddle:{id:'minecraft:saddle',count:1}}}")
+    bags = f"entity:{donkey}"
+    t.console(f"ride {bot.name} mount {donkey}")
+    bot.sync()
+    log()
+
+    probe(f"on {bot.name} open cancel")
+    bot.do("open_mount")
+    bot.sync()
+    t.equal("a plugin forbids it", None, bot.window())
+    probe(f"on {bot.name} open")
+    log()
+    bot.do("open_mount")
+    bot.sync()
+    window = t.need(t.check("a window", "a window", w := bot.window(), w)) or w
+    t.equal("the bags", {0: "1 saddle", 2: "10 stone", 3: "5 dirt"}, shown(window["slots"][:17]))
+    t.equal("the open event", ["open CHEST 17 Donkey"], log())
+
+    if not t.broken_by("nobody cancels"):
+        probe(f"on {bot.name} click cancel")
+    bot.click(2)
+    bot.click(2, 0, SHIFT)
+    t.equal("a cancelled click", ({"saddle": 1, "stone": 10, "dirt": 5}, None),
+            (held(bot), text(bot.state()["cursor"])))
+    log()
+    probe(f"on {bot.name} click rename Bags")
+    bot.click(2)
+    t.equal("a plugin renames it in the event", ("10 stone", {"dirt": 5, "saddle": 1}),
+            (text(bot.state()["cursor"]), total(t, bags)))
+    probe(f"on {bot.name} click")
+    bot.click(4)
+    t.equal("the click events", [
+        "InventoryClick LEFT PICKUP_ALL CONTAINER raw 2 slot 2 in CHEST: 10 stone, cursor nothing",
+        "InventoryClick LEFT PLACE_ALL CONTAINER raw 4 slot 4 in CHEST: nothing, cursor 10 stone",
+    ], log())
+    probe(f"view-slot {bot.name} 3 emerald 7")
+    bot.sync()
+    t.equal("the plugin puts something in", "7 emerald", text(bot.window()["slots"][3]))
+    bot.click(4)
+    drag(bot, [5, 6])
+    t.equal("the drag event", ["drag EVEN 10 stone to {5=5 stone, 6=5 stone}, cursor nothing"], log()[-1:])
+    bot.click(5, 0, SHIFT)
+    t.equal("nothing is lost", ({"stone": 5}, {"saddle": 1, "emerald": 7, "stone": 5}),
+            (total(t, f"player:{bot.name}"), total(t, bags)))
+    log()
+    t.console(f"kill {donkey}")
+    t.ticks(bot)
+    t.equal("the window goes with the donkey", None, bot.window())
+    t.like("the close event", "close CHEST 17 .*CANT_USE", " ".join(log()))
 
 
 @test(broken={"nobody puts anything in": "the result of the crafting table"})

@@ -2525,6 +2525,7 @@ impl ToFromWasmEvent for PlayerRecipeBookClickEvent {
             player: consume_player(state, &data.player),
             recipe_id: data.recipe_id,
             make_all: data.make_all,
+            grid: Vec::new(),
             cancelled: data.cancelled,
         }
     }

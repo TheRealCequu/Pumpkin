@@ -19,12 +19,13 @@ use pumpkin_protocol::{
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
         server::play::{
-            FLAG_ON_GROUND, SAttack, SChatCommand, SChatMessage, SChunkBatch, SClickSlot,
-            SClientCommand, SClientTickEnd, SCloseContainer, SCommandSuggestion,
-            SContainerButtonClick, SCustomPayload, SInteract, SKeepAlive, SMoveVehicle, SPlayPong,
-            SPlayResourcePack, SPlayerAction, SPlayerInput, SPlayerLoaded, SPlayerPosition,
-            SPlayerPositionRotation, SRenameItem, SSetHeldItem, SSwingArm, SUpdateSign, SUseItem,
-            SUseItemOn, SlotActionType, Status,
+            Action as PlayerCommand, FLAG_ON_GROUND, SAttack, SChatCommand, SChatMessage,
+            SChunkBatch, SClickSlot, SClientCommand, SClientTickEnd, SCloseContainer,
+            SCommandSuggestion, SContainerButtonClick, SCustomPayload, SInteract, SKeepAlive,
+            SMoveVehicle, SPlaceRecipe, SPlayPong, SPlayResourcePack, SPlayerAction,
+            SPlayerCommand, SPlayerInput, SPlayerLoaded, SPlayerPosition, SPlayerPositionRotation,
+            SRenameItem, SSelectTrade, SSetHeldItem, SSwingArm, SUpdateSign, SUseItem, SUseItemOn,
+            SlotActionType, Status,
         },
     },
     packet::MultiVersionJavaPacket,
@@ -155,6 +156,8 @@ pub enum Action {
     Interact {
         entity: i32,
     },
+    /// What the inventory key does on a horse.
+    OpenMount,
     SwapHands,
     Drop {
         #[serde(default)]
@@ -172,6 +175,15 @@ pub enum Action {
     },
     Button {
         button: i32,
+    },
+    SelectTrade {
+        index: i32,
+    },
+    /// Clicks on this recipe in the recipe book.
+    PlaceRecipe {
+        recipe: i32,
+        #[serde(default)]
+        all: bool,
     },
     Close,
     /// Writes on the front of a sign, as if its window were done.
@@ -571,6 +583,14 @@ impl Session {
                 .await?;
                 self.swing().await?;
             }
+            Action::OpenMount => {
+                self.send(&SPlayerCommand {
+                    entity_id: VarInt(self.view.entity_id),
+                    action: PlayerCommand::OpenVehicleInventory,
+                    jump_boost: VarInt(0),
+                })
+                .await?;
+            }
             Action::Payload { channel, text } => {
                 self.send(&SCustomPayload {
                     channel: &channel,
@@ -620,6 +640,21 @@ impl Session {
                 self.send(&SContainerButtonClick {
                     window_id: VarInt(window),
                     button_id: VarInt(button),
+                })
+                .await?;
+            }
+            Action::SelectTrade { index } => {
+                self.send(&SSelectTrade {
+                    selected_slot: VarInt(index),
+                })
+                .await?;
+            }
+            Action::PlaceRecipe { recipe, all } => {
+                let window = self.view.window.as_ref().map_or(0, |window| window.id);
+                self.send(&SPlaceRecipe {
+                    container_id: window as i8,
+                    recipe_display_id: VarInt(recipe),
+                    use_max_items: all,
                 })
                 .await?;
             }

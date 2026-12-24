@@ -3,6 +3,7 @@ package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
 import "patchbukkit/entity.proto";
+import "patchbukkit/inventory.proto";
 import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
@@ -290,12 +291,8 @@ message CauldronLevelChangeEvent {
 }
 
 message CrafterCraftEvent {
-  int32 block_x = 1;
-  int32 block_y = 2;
-  int32 block_z = 3;
-  patchbukkit.common.UUID world_uuid = 4;
-  string result_name = 5;
-  int32 result_count = 6;
+  patchbukkit.inventory.BlockPlace block = 1;
+  patchbukkit.itemstack.ItemStack result = 2;
 }
 
 message EntityBlockFormEvent {

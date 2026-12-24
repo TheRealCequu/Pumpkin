@@ -422,8 +422,11 @@ message PlayerPreLoginEvent {
 
 message PlayerRecipeBookClickEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string recipe_id = 2;
-  bool make_all = 3;
+  // Not there if only Java knows its name.
+  optional string recipe = 2;
+  // An item for each slot, row by row, to find the recipe with.
+  repeated patchbukkit.itemstack.ItemStack grid = 3;
+  bool make_all = 4;
 }
 
 message PlayerRecipeBookSettingsChangeEvent {
@@ -512,11 +515,7 @@ message PlayerSwapHandItemsEvent {
 
 message PlayerTakeLecternBookEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  int32 block_x = 2;
-  int32 block_y = 3;
-  int32 block_z = 4;
-  string book_name = 5;
-  int32 book_count = 6;
+  Window window = 2;
 }
 
 message PlayerTeleportEvent {

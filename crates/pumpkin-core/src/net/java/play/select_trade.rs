@@ -11,6 +11,7 @@ impl JavaClient {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
+            player.resync_container();
             return;
         }
 

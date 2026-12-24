@@ -5,7 +5,10 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.logging.Logger;
 import net.kyori.adventure.text.Component;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.WorldlyContainerHolder;
 import net.minecraft.world.entity.Entity;
@@ -14,11 +17,18 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.AbstractCraftingMenu;
 import net.minecraft.world.inventory.AnvilMenu;
 import net.minecraft.world.inventory.GrindstoneMenu;
+import net.minecraft.world.inventory.LecternMenu;
+import net.minecraft.world.inventory.MerchantMenu;
 import net.minecraft.world.inventory.SmithingMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.crafting.CraftingInput;
 import net.minecraft.world.item.crafting.CraftingRecipe;
+import net.minecraft.world.item.crafting.RecipeHolder;
+import net.minecraft.world.item.crafting.RecipeType;
 import net.minecraft.world.item.crafting.RepairItemRecipe;
+import net.minecraft.world.level.block.entity.CrafterBlockEntity;
 import org.bukkit.Bukkit;
+import org.bukkit.Keyed;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.block.Block;
@@ -27,7 +37,9 @@ import org.bukkit.craftbukkit.block.CraftBlock;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.craftbukkit.inventory.CraftInventory;
 import org.bukkit.craftbukkit.inventory.CraftInventoryCrafting;
+import org.bukkit.craftbukkit.inventory.CraftInventoryLectern;
 import org.bukkit.craftbukkit.inventory.CraftItemStack;
+import org.bukkit.craftbukkit.util.CraftNamespacedKey;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.enchantments.EnchantmentOffer;
 import org.bukkit.entity.AbstractArrow;
@@ -35,6 +47,7 @@ import org.bukkit.entity.Item;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event.Result;
+import org.bukkit.event.block.CrafterCraftEvent;
 import org.bukkit.event.enchantment.EnchantItemEvent;
 import org.bukkit.event.enchantment.PrepareItemEnchantEvent;
 import org.bukkit.event.entity.EntityPickupItemEvent;
@@ -55,14 +68,17 @@ import org.bukkit.event.inventory.PrepareAnvilEvent;
 import org.bukkit.event.inventory.PrepareGrindstoneEvent;
 import org.bukkit.event.inventory.PrepareItemCraftEvent;
 import org.bukkit.event.inventory.PrepareSmithingEvent;
+import org.bukkit.event.inventory.TradeSelectEvent;
 import org.bukkit.event.player.PlayerAttemptPickupItemEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerPickupArrowEvent;
 import org.bukkit.event.player.PlayerPickupItemEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
+import org.bukkit.event.player.PlayerTakeLecternBookEvent;
 import org.bukkit.inventory.CookingRecipe;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.Recipe;
 import org.bukkit.inventory.view.AnvilView;
 import org.bukkit.inventory.view.EnchantmentView;
 import org.patchbukkit.bootstrap.ShadowEntities;
@@ -78,6 +94,8 @@ import patchbukkit.inventory.Slot;
 
 /** Events of inventories. src/events/inventory.rs is the other half. */
 final class InventoryEvents {
+
+    private static final Logger LOGGER = Logger.getLogger("PatchBukkit");
 
     private static final int OUTSIDE = -999;
 
@@ -103,6 +121,10 @@ final class InventoryEvents {
             case PLAYER_PICKUP_ARROW -> pickupArrow(event.getPlayerPickupArrow());
             case PLAYER_SWAP_HAND_ITEMS -> swapHands(event.getPlayerSwapHandItems());
             case MENU_RESULT -> menuResult(event.getMenuResult());
+            case TRADE_SELECT -> selectTrade(event.getTradeSelect());
+            case PLAYER_TAKE_LECTERN_BOOK -> takeBook(event.getPlayerTakeLecternBook());
+            case PLAYER_RECIPE_BOOK_CLICK -> recipeBook(event.getPlayerRecipeBookClick(), event.getCancelled());
+            case CRAFTER_CRAFT -> crafter(event.getCrafterCraft());
             case PREPARE_ITEM_ENCHANT -> prepareEnchant(event.getPrepareItemEnchant());
             case ENCHANT_ITEM -> enchant(event.getEnchantItem());
             case FURNACE_BURN -> burn(event.getFurnaceBurn());
@@ -273,12 +295,71 @@ final class InventoryEvents {
             }
             case GrindstoneMenu grindstone -> new PrepareGrindstoneEvent(menu.getBukkitView(), result);
             case SmithingMenu smithing -> new PrepareSmithingEvent(menu.getBukkitView(), result);
-            default -> throw new IllegalStateException("No event for the result of " + menu.getClass().getName());
+            default -> new PrepareResultEvent(menu.getBukkitView(), result);
         };
         return new Fired(event, answer -> {
             MenuResultEvent.Builder changed = answer.getMenuResultBuilder().setResult(item(event.getResult()));
             if (menu instanceof AnvilMenu anvil) changed.setRepairCost(anvil.cost.get());
         });
+    }
+
+    private static Fired selectTrade(patchbukkit.events.TradeSelectEvent data) {
+        MerchantMenu menu = (MerchantMenu) Screens.current(player(data.getPlayerUuid()), data.getWindow());
+        return new Fired(new TradeSelectEvent(menu.getBukkitView(), data.getIndex()));
+    }
+
+    /** As in LecternMenu.clickMenuButton. */
+    private static Fired takeBook(patchbukkit.events.PlayerTakeLecternBookEvent data) {
+        ServerPlayer player = player(data.getPlayerUuid());
+        LecternMenu menu = (LecternMenu) Screens.current(player, data.getWindow());
+        CraftInventoryLectern inventory = (CraftInventoryLectern) menu.getBukkitView().getTopInventory();
+        return new Fired(new PlayerTakeLecternBookEvent(player.getBukkitEntity(), inventory, inventory.getHolder()));
+    }
+
+    /** As in ServerGamePacketListenerImpl.handlePlaceRecipe. */
+    private static Fired recipeBook(patchbukkit.events.PlayerRecipeBookClickEvent data, boolean cancelled) {
+        ServerPlayer player = player(data.getPlayerUuid());
+        NamespacedKey key = data.hasRecipe() ? NamespacedKey.fromString(data.getRecipe()) : null;
+        if (key == null) {
+            List<ItemStack> grid = data.getGridList().stream().map(Convert::item).toList();
+            int width = grid.size() == 4 ? 2 : 3;
+            key = recipe(player.level(), CraftingInput.of(width, grid.size() / width, grid))
+                .map(recipe -> CraftNamespacedKey.fromMinecraft(recipe.id().identifier()))
+                .orElseThrow(() -> new IllegalStateException("Java does not know this recipe"));
+        }
+        var first = new com.destroystokyo.paper.event.player.PlayerRecipeBookClickEvent(
+            player.getBukkitEntity(), key, data.getMakeAll());
+        first.setCancelled(cancelled);
+        Bukkit.getPluginManager().callEvent(first);
+        if (first.isCancelled()) return new Fired(null, answer -> answer.setCancelled(true));
+        Recipe recipe = Bukkit.getRecipe(first.getRecipe());
+        if (recipe == null) return new Fired(null, answer -> answer.setCancelled(true));
+        var event = new org.bukkit.event.player.PlayerRecipeBookClickEvent(
+            player.getBukkitEntity(), recipe, first.isMakeAll());
+        NamespacedKey asked = key;
+        return new Fired(event, answer -> {
+            answer.getPlayerRecipeBookClickBuilder().setMakeAll(event.isShiftClick());
+            if (((Keyed) event.getRecipe()).getKey().equals(asked)) return;
+            // What the player clicked would be wrong too.
+            answer.setCancelled(true);
+            LOGGER.warning("A plugin chose another recipe for the recipe book. Phynix can't place that yet");
+        });
+    }
+
+    /** As in CrafterBlock.dispenseFrom. */
+    private static Fired crafter(patchbukkit.events.CrafterCraftEvent data) {
+        CraftBlock block = (CraftBlock) block(data.getBlock());
+        ServerLevel level = block.getCraftWorld().getHandle();
+        CrafterBlockEntity crafter = (CrafterBlockEntity) level.getBlockEntity(block.getPosition());
+        var recipe = recipe(level, crafter.asCraftInput())
+            .orElseThrow(() -> new IllegalStateException("Java does not know what this crafter makes"));
+        CrafterCraftEvent event = new CrafterCraftEvent(
+            block, (org.bukkit.inventory.CraftingRecipe) recipe.toBukkitRecipe(), mirror(data.getResult()));
+        return new Fired(event, answer -> answer.getCrafterCraftBuilder().setResult(item(event.getResult())));
+    }
+
+    private static Optional<RecipeHolder<CraftingRecipe>> recipe(ServerLevel level, CraftingInput grid) {
+        return level.getServer().getRecipeManager().getRecipeFor(RecipeType.CRAFTING, grid, level);
     }
 
     private static Enchantment enchantment(EnchantmentLevel level) {

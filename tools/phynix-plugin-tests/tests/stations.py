@@ -181,6 +181,191 @@ def station_grindstone_and_smithing(t):
     t.equal("the axe for the three items", {"emerald": 1, "netherite_axe": 1}, held(bot))
 
 
+@test(broken={"nobody puts anything in": "the stonecutter"})
+def station_results(t):
+    """Results of a stonecutter, a loom and a cartography table."""
+    bot = t.bot("Mason", op=True)
+    probe = t.server.probe
+    log = lambda: probe(f"station-log {bot.name}")
+    slots = lambda count: [text(item) for item in bot.window()["slots"][:count]]
+    cutter, loom, maps = t.at(2, 0), t.at(2, 1), t.at(2, 2)
+    t.console(f"setblock {' '.join(map(str, cutter))} minecraft:stonecutter",
+              f"setblock {' '.join(map(str, loom))} minecraft:loom",
+              f"setblock {' '.join(map(str, maps))} minecraft:cartography_table",
+              f"give {bot.name} minecraft:stone 4", f"give {bot.name} minecraft:white_banner 3",
+              f"give {bot.name} minecraft:red_dye 3", f"give {bot.name} minecraft:map 2")
+    bot.sync()
+    bot.hold(3)
+    bot.do("use")
+    bot.sync()
+
+    t.need(t.equal("the stonecutter opens", True, bot.open(*cutter) is not None))
+    log()
+    if not t.broken_by("nobody puts anything in"):
+        bot.click(slot_of(bot, "stone"), 0, SHIFT)
+    t.equal("the stonecutter", (["4 stone", None], "stonecutter nothing"), (slots(2), (log() or [None])[-1]))
+    bot.do("button", button=0)
+    bot.sync()
+    made = slots(2)[1]
+    t.check("a chosen recipe", "a result", made, made is not None)
+    probe(f"station-on {bot.name} stonecutter emerald 2")
+    bot.click(1)
+    t.equal("the next one is worked out after the plugin", (made, ["3 stone", made]), (text(bot.state()["cursor"]), slots(2)))
+    bot.click(2)
+    probe(f"station-on {bot.name} stonecutter")
+    bot.close()
+
+    t.need(t.equal("the loom opens", True, bot.open(*loom) is not None))
+    log()
+    bot.click(slot_of(bot, "white_banner"), 0, SHIFT)
+    bot.click(slot_of(bot, "red_dye"), 0, SHIFT)
+    t.equal("the loom", (["3 white_banner", "3 red_dye", None, None], {"loom nothing"}), (slots(4), set(log())))
+    bot.do("button", button=3)
+    bot.sync()
+    t.equal("a chosen pattern", "1 white_banner", slots(4)[3])
+    probe(f"station-on {bot.name} loom double")
+    for _ in range(2):
+        bot.click(1, 1)
+        bot.click(1)
+    t.equal("a plugin doubles it only once", "2 white_banner", slots(4)[3])
+    probe(f"station-on {bot.name} loom")
+    bot.click(1, 1)
+    bot.click(1)
+    log()
+    bot.click(3)
+    t.equal("the next one is asked about", ("1 white_banner", ["2 white_banner", "2 red_dye", None, "1 white_banner"], "loom 1 white_banner"),
+            (text(bot.state()["cursor"]), slots(4), (log() or [None])[-1]))
+    probe(f"station-on {bot.name} loom emerald 1")
+    bot.click(5)
+    bot.click(3)
+    t.equal("the banner before the plugin is still one", "1 white_banner", text(bot.state()["cursor"]))
+    t.equal("the plugin makes an emerald of the last", ["1 white_banner", "1 red_dye", None, "1 emerald"], slots(4))
+    bot.click(6)
+    bot.click(3)
+    t.equal("the emerald for the last banner", ("1 emerald", [None] * 4), (text(bot.state()["cursor"]), slots(4)))
+    probe(f"station-on {bot.name} loom")
+    bot.close()
+
+    t.need(t.equal("the cartography table opens", True, bot.open(*maps) is not None))
+    log()
+    bot.click(slot_of(bot, "filled_map"), 0, SHIFT)
+    probe(f"station-on {bot.name} cartography nothing")
+    bot.click(slot_of(bot, "map"), 0, SHIFT)
+    t.equal("a plugin forbids to copy a map", (["1 filled_map", "1 map", None], True),
+            (slots(3), "cartography 2 filled_map" in log()))
+    bot.click(2, 0, SHIFT)
+    t.equal("nothing is taken", ["1 filled_map", "1 map", None], slots(3))
+    probe(f"station-on {bot.name} cartography")
+    bot.close()
+
+
+@test(broken={"nobody cancels": "the trade stays"})
+def station_choices(t):
+    """A plugin forbids a trade, a click in the recipe book, and to take the book of a lectern."""
+    bot = t.bot("Chooser", op=True)
+    probe = t.server.probe
+    log = lambda: probe(f"station-log {bot.name}")
+    slots = lambda count: [text(item) for item in bot.window()["slots"][:count]]
+
+    def cancel(kind):
+        if not t.broken_by("nobody cancels"):
+            probe(f"station-on {bot.name} {kind} cancel")
+
+    x, y, z = t.at(2, 0)
+    offer = 'buy:{id:"minecraft:%s",count:2},sell:{id:"minecraft:diamond",count:1},maxUses:9'
+    offers = ",".join("{" + offer % item + "}" for item in ("emerald", "coal"))
+    t.console(f'summon minecraft:villager {x}.5 {y} {z}.5 {{NoAI:1b,VillagerData:{{profession:"minecraft:farmer",'
+              f'level:5,type:"minecraft:plains"}},Offers:{{Recipes:[{offers}]}}}}',
+              f"give {bot.name} minecraft:emerald 5", f"give {bot.name} minecraft:coal 5")
+    bot.sync()
+    mark = bot.mark()
+    bot.do("interact", entity=bot.entities("villager")[0]["id"])
+    t.need(t.check("the villager trades", "a window", None, bot.wait("window_opened", since=mark)))
+    log()
+    cancel("trade")
+    bot.do("select_trade", index=1)
+    bot.sync()
+    t.equal("the trade stays", ([None] * 3, ["trade 1 of 2, MERCHANT"]), (slots(3), log()))
+    probe(f"station-on {bot.name} trade")
+    bot.do("select_trade", index=1)
+    bot.sync()
+    t.equal("the coal goes in", ["5 coal", None, "1 diamond"], slots(3))
+    bot.close()
+    t.equal("the player has everything again", {"emerald": 5, "coal": 5}, held(bot))
+
+    t.console(f"clear {bot.name}", f"give {bot.name} minecraft:acacia_planks 12", f"recipe take {bot.name} *",
+              f"recipe give {bot.name} minecraft:acacia_boat")
+    bot.sync()
+    recipe = bot.state()["recipe"]
+    probe(f"table {bot.name} workbench")
+    bot.sync()
+    log()
+    cancel("recipe")
+    bot.do("place_recipe", recipe=recipe, all=True)
+    bot.sync()
+    t.equal("the grid stays empty", ([None] * 10, ["recipe minecraft:acacia_boat, all"]), (slots(10), log()))
+    probe(f"station-on {bot.name} recipe one")
+    bot.do("place_recipe", recipe=recipe, all=True)
+    bot.sync()
+    events = log()
+    t.equal("the plugin wants only one", (["1 acacia_boat", "1 acacia_planks"], ["recipe minecraft:acacia_boat, all", "old-recipe 1 acacia_boat"]),
+            (slots(2), events[:2]))
+    probe(f"station-on {bot.name} recipe")
+    bot.close()
+    t.equal("all planks are back", {"acacia_planks": 12}, held(bot))
+
+    lectern = t.at(-2, 0)
+    t.console(f"clear {bot.name}", f"setblock {' '.join(map(str, lectern))} minecraft:lectern[has_book=true]"
+              '{Book:{id:"minecraft:writable_book",count:1,components:{"minecraft:writable_book_content":{pages:["a"]}}}}')
+    bot.sync()
+    t.need(t.equal("the lectern opens", True, bot.open(*lectern) is not None))
+    log()
+    cancel("book")
+    bot.do("button", button=3)
+    bot.sync()
+    t.equal("the book stays", ([f"book 1 writable_book at {place(lectern)}"], "1 writable_book"), (log(), *slots(1)))
+    probe(f"station-on {bot.name} book")
+    bot.do("button", button=3)
+    bot.close()
+    t.equal("the player takes it", {"writable_book": 1}, held(bot))
+
+
+@test(broken={"nobody cancels": "the logs stay"})
+def station_crafter(t):
+    """A plugin forbids and changes what a crafter makes."""
+    bot = t.bot("Automat", op=True)
+    probe = t.server.probe
+    crafter, power, chest = t.at(2, 0), t.at(3, 0), t.at(2, 0, 1)
+    log = lambda: probe(f"station-log {place(crafter)}")
+
+    def pulse():
+        at = " ".join(map(str, power))
+        t.console(f"setblock {at} minecraft:redstone_block")
+        time.sleep(0.6)
+        t.console(f"setblock {at} minecraft:air")
+        time.sleep(0.3)
+
+    def inside(at, count):
+        t.need(t.check(f"{at} opens", "a window", None, bot.open(*at) is not None))
+        slots = [text(item) for item in bot.window()["slots"][:count]]
+        bot.close()
+        return slots
+
+    t.console(f"setblock {' '.join(map(str, chest))} minecraft:chest",
+              f"setblock {' '.join(map(str, crafter))} minecraft:crafter[orientation=up_north]"
+              '{Items:[{Slot:0b,id:"minecraft:birch_log",count:3}]}')
+    if not t.broken_by("nobody cancels"):
+        probe(f"station-on {place(crafter)} crafter cancel")
+    pulse()
+    t.equal("the logs stay", (["3 birch_log"], [None], ["crafter 4 birch_planks with minecraft:birch_planks"]),
+            (inside(crafter, 1), inside(chest, 1), log()))
+    probe(f"station-on {place(crafter)} crafter emerald 2")
+    pulse()
+    probe(f"station-on {place(crafter)} crafter")
+    pulse()
+    t.equal("two of the plugin, then planks", (["1 birch_log"], ["2 emerald", "4 birch_planks"]), (inside(crafter, 1), inside(chest, 2)))
+
+
 @test(broken={"nobody puts anything in": "the offers"})
 def station_enchanting(t):
     """A plugin changes the offers and the enchantments of a table."""

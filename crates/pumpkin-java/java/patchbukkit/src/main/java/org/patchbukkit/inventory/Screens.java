@@ -25,6 +25,9 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.CompoundContainer;
 import net.minecraft.world.Container;
 import net.minecraft.world.MenuProvider;
+import net.minecraft.world.entity.animal.equine.AbstractHorse;
+import net.minecraft.world.entity.animal.nautilus.AbstractNautilus;
+import net.minecraft.world.entity.npc.villager.AbstractVillager;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.AbstractMountInventoryMenu;
@@ -39,9 +42,11 @@ import net.minecraft.world.inventory.CraftingMenu;
 import net.minecraft.world.inventory.EnchantmentMenu;
 import net.minecraft.world.inventory.FurnaceResultSlot;
 import net.minecraft.world.inventory.GrindstoneMenu;
+import net.minecraft.world.inventory.HorseInventoryMenu;
 import net.minecraft.world.inventory.LoomMenu;
 import net.minecraft.world.inventory.MenuType;
 import net.minecraft.world.inventory.MerchantMenu;
+import net.minecraft.world.inventory.NautilusInventoryMenu;
 import net.minecraft.world.inventory.RemoteSlot;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.inventory.SmithingMenu;
@@ -57,11 +62,13 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import org.bukkit.Bukkit;
+import org.bukkit.craftbukkit.entity.CraftEntity;
 import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.craftbukkit.inventory.CraftContainer;
 import org.bukkit.craftbukkit.inventory.CraftInventoryView;
 import org.bukkit.event.inventory.InventoryCloseEvent.Reason;
 import org.bukkit.inventory.InventoryView;
+import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import patchbukkit.events.Window;
@@ -383,9 +390,10 @@ public final class Screens {
     }
 
     private static AbstractContainerMenu create(ServerPlayer player, Window window) {
-        if (!window.hasType()) throw new IllegalStateException("Java has no menu for what a mount carries");
-        MenuType<?> type = BuiltInRegistries.MENU.byId(window.getType());
         Inventory inventory = player.getInventory();
+        if (window.hasEntity()) return entityMenu(window, inventory);
+        if (!window.hasType()) throw new IllegalStateException("The entity of an open menu is gone");
+        MenuType<?> type = BuiltInRegistries.MENU.byId(window.getType());
         if (window.hasPlace()) {
             BlockPlace place = window.getPlace();
             BlockPos pos = new BlockPos(place.getX(), place.getY(), place.getZ());
@@ -397,6 +405,21 @@ public final class Screens {
             if (menu != null && menu.getType() == type) return menu;
         }
         return type.create(window.getId(), inventory);
+    }
+
+    /** As in ServerPlayer.openHorseInventory, openNautilusInventory and Merchant.openTradingScreen. */
+    private static AbstractContainerMenu entityMenu(Window window, Inventory inventory) {
+        var shown = (CraftEntity) ShadowEntities.named(BridgeUtils.convertUuid(window.getEntity()));
+        AbstractContainerMenu menu = switch (shown == null ? null : shown.getHandle()) {
+            case AbstractHorse horse ->
+                new HorseInventoryMenu(window.getId(), inventory, horse.inventory, horse, horse.getInventoryColumns());
+            case AbstractNautilus nautilus ->
+                new NautilusInventoryMenu(window.getId(), inventory, nautilus.inventory, nautilus, nautilus.getInventoryColumns());
+            case AbstractVillager merchant -> new MerchantMenu(window.getId(), inventory, merchant);
+            case null, default -> throw new IllegalStateException("The entity of an open menu is gone");
+        };
+        menu.setTitle(shown.getHandle().getDisplayName());
+        return menu;
     }
 
     /** Lets a menu show the slots that no other inventory has: a grid, a result, the cursor. */

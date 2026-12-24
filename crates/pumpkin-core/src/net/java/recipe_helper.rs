@@ -18,6 +18,13 @@ impl GenericIngredient<'_> {
             Self::Dynamic(d) => d.match_item(item),
         }
     }
+
+    /// One of the items that fit.
+    pub fn example(&self) -> Option<&'static Item> {
+        (0..)
+            .map_while(Item::from_id)
+            .find(|item| self.match_item(item))
+    }
 }
 
 pub fn take_n_ingredient(

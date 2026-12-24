@@ -9,6 +9,7 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
@@ -243,6 +244,7 @@ final class MenuProbe implements Listener {
             case "close" -> player.closeInventory();
             case "open" -> player.openInventory(menus.get(rule.word(1)));
             case "kick" -> ((Player) player).kick(Component.text("out"));
+            case "rename" -> ((Entity) player.getOpenInventory().getTopInventory().getHolder()).customName(Component.text(rule.word(1)));
             case "fill" -> menus.get(rule.word(1)).setItem(rule.number(2), stack(rule.word(3), rule.number(4)));
             default -> throw new IllegalArgumentException(rule.word(0));
         }

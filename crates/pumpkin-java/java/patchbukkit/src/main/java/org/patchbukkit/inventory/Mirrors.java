@@ -20,6 +20,7 @@ import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityEquipment;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.animal.equine.AbstractHorse;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.vehicle.ContainerEntity;
@@ -226,6 +227,15 @@ public final class Mirrors {
             Field items = field(declaring(entity.getClass(), "itemStacks"), "itemStacks");
             write(items, entity, new MirrorList(mirror, size));
         }
+        attachMount(entity);
+    }
+
+    private static void attachMount(Entity entity) {
+        // The others carry nothing but what they wear.
+        if (!(entity instanceof AbstractHorse horse) || horse.inventory.getContainerSize() == 0) return;
+        int size = horse.inventory.getContainerSize();
+        Place place = Place.newBuilder().setEntity(BridgeUtils.convertUuid(entity.getUUID())).build();
+        write(CONTAINER_ITEMS, horse.inventory, new MirrorList(create(place, size, null), size));
     }
 
     /**
@@ -238,13 +248,24 @@ public final class Mirrors {
         Object worn = isMirrored ? read(EQUIPMENT_ITEMS, equipment) : null;
         Field list = entity instanceof ContainerEntity ? field(declaring(entity.getClass(), "itemStacks"), "itemStacks") : null;
         Object stored = list == null ? null : read(list, entity);
+        SimpleContainer carried = entity instanceof AbstractHorse horse ? horse.inventory : null;
+        Object bags = carried == null ? null : read(CONTAINER_ITEMS, carried);
         if (isMirrored) write(EQUIPMENT_ITEMS, equipment, new EnumMap<>(EquipmentSlot.class));
         if (stored instanceof MirrorList items) write(list, entity, NonNullList.withSize(items.size(), ItemStack.EMPTY));
+        if (bags instanceof MirrorList items) write(CONTAINER_ITEMS, carried, NonNullList.withSize(items.size(), ItemStack.EMPTY));
         try {
             work.run();
         } finally {
             if (isMirrored) write(EQUIPMENT_ITEMS, equipment, worn);
             if (stored instanceof MirrorList) write(list, entity, stored);
+            if (bags instanceof MirrorList) write(CONTAINER_ITEMS, carried, bags);
+            // Loading makes a new one. Plugins and menus go on with the one that they have.
+            if (entity instanceof AbstractHorse horse && horse.inventory != carried) {
+                if (carried.getContainerSize() == horse.inventory.getContainerSize()) {
+                    horse.inventory = carried;
+                }
+                if (!(read(CONTAINER_ITEMS, horse.inventory) instanceof MirrorList)) attachMount(horse);
+            }
         }
     }
 

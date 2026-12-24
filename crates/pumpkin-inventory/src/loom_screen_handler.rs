@@ -175,8 +175,15 @@ impl LoomScreenHandler {
         let banner_stack = self.input_inventory.get_stack(0);
         let dye_stack = self.input_inventory.get_stack(1);
         let pattern_stack = self.input_inventory.get_stack(2);
-
+        let inputs = vec![
+            banner_stack.clone(),
+            dye_stack.clone(),
+            pattern_stack.clone(),
+        ];
         if !banner_stack.is_empty() && !dye_stack.is_empty() {
+            if !self.behaviour.result.is_outdated(inputs, String::new()) {
+                return;
+            }
             let selected_pattern = self.selected_banner_pattern_index.load(Ordering::Relaxed);
             let valid_pattern_index = selected_pattern >= 0
                 && (selected_pattern as usize) < self.selectable_patterns.len();
@@ -224,6 +231,7 @@ impl LoomScreenHandler {
                 self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
             }
         } else {
+            self.behaviour.result.clear_inputs();
             self.output_inventory.set_stack(0, ItemStack::EMPTY.clone());
             self.selectable_patterns = Vec::new();
             self.selected_banner_pattern_index
@@ -242,6 +250,7 @@ impl LoomScreenHandler {
         let index = index.map_or(Self::PATTERN_NOT_SET, |index| index as i32);
         self.selected_banner_pattern_index
             .store(index, Ordering::Relaxed);
+        self.behaviour.result.forget_inputs();
         self.slots_changed();
     }
 
@@ -271,7 +280,7 @@ impl LoomScreenHandler {
         };
 
         let current_result = self.output_inventory.get_stack(0);
-        if !current_result.are_items_and_components_equal(&result) {
+        if !current_result.are_equal(&result) {
             self.output_inventory.set_stack(0, result);
         }
     }
@@ -317,6 +326,10 @@ impl ScreenHandler for LoomScreenHandler {
         }
     }
 
+    fn result_slot(&self) -> Option<usize> {
+        Some(3)
+    }
+
     fn inputs_changed(&mut self, _player: &dyn InventoryPlayer) {
         self.slots_changed();
     }
@@ -331,12 +344,14 @@ impl ScreenHandler for LoomScreenHandler {
 
         let mut stack = slot.get_cloned_stack();
         let clicked = stack.clone();
+        let mut rest = ItemStack::EMPTY.clone();
         match slot_index.cmp(&3) {
             std::cmp::Ordering::Equal => {
                 if !self.insert_item(&mut stack, 4, 40, true) {
                     return ItemStack::EMPTY.clone();
                 }
                 slot.on_quick_move_crafted(stack.clone(), clicked.clone());
+                std::mem::swap(&mut stack, &mut rest);
             }
             std::cmp::Ordering::Less => {
                 if !self.insert_item(&mut stack, 4, 40, false) {
@@ -382,6 +397,9 @@ impl ScreenHandler for LoomScreenHandler {
 
         slot.on_take_item(player, &stack);
         self.slots_changed();
+        if !rest.is_empty() {
+            player.drop_item(rest, false);
+        }
         clicked
     }
 
