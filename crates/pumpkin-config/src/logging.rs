@@ -12,7 +12,8 @@ pub struct LoggingConfig {
     /// Whether logging is enabled.
     #[toml(default = Self::default().enabled)]
     pub enabled: bool,
-    /// Minimum log level for console and file output ("trace", "debug", "info", "warn", "error", "off").
+    /// The least important messages that go to the console and the log file. Keep `info` on a
+    /// hosting panel, as the panel waits for a message that `warn`, `error` and `off` leave out.
     #[toml(default = Self::default().level)]
     #[setting(choices = ["off", "error", "warn", "info", "debug", "trace"])]
     pub level: String,
@@ -34,7 +35,7 @@ pub struct LoggingConfig {
     /// Format description for timestamps (using `time` format description syntax).
     #[toml(default = Self::default().timestamp_format)]
     pub timestamp_format: String,
-    /// Path to the log file.
+    /// The name of the log file in the folder `logs`. Leave it empty for no log file.
     #[toml(default = Self::default().file)]
     #[setting(console)]
     pub file: String,
