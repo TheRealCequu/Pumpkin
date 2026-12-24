@@ -51,6 +51,8 @@ order. If it finds none that fits, it lists where it looked.
 
 - Not every event and not every part of the API works. When the server starts, the log names the events that a plugin
   wants and does not get. If a plugin protects something with one of them, that protection does not work.
+- Map and backup plugins find the folders of your worlds. Those that read the region files themselves need the format
+  `anvil`. A new world has the format `pump`, which such plugins can't read.
 - Plugins that change the network code themselves or that need classes of a certain Minecraft version may not start.
 - Java plugins and plugins for Pumpkin's own API (`.wasm`, `.so`, `.dll`) don't run together yet.
 - For plugins, a command block and a function of a data pack are an operator, as on other servers. So only let people you

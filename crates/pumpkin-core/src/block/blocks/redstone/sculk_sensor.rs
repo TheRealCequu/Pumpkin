@@ -67,6 +67,14 @@ fn sculk_sensor_phase(block: &Block, state_id: BlockStateId) -> SculkSensorPhase
     }
 }
 
+fn sculk_sensor_power(block: &Block, state_id: BlockStateId) -> u8 {
+    if block.id == BlockId::CALIBRATED_SCULK_SENSOR {
+        CalibratedSculkSensorLikeProperties::from_state_id(state_id).power
+    } else {
+        SculkSensorLikeProperties::from_state_id(state_id).power
+    }
+}
+
 fn get_calibrated_sculk_sensor_input_strength(
     world: &World,
     pos: &BlockPos,
@@ -180,6 +188,11 @@ impl SculkSensorBlock {
             BlockId::SCULK_SENSOR
         };
         if block.id != expected || sculk_sensor_phase(block, state) != SculkSensorPhase::Inactive {
+            return;
+        }
+        let old_power = sculk_sensor_power(block, state);
+        let power = super::redstone_change(world, pos, state, old_power, power);
+        if power == 0 {
             return;
         }
         let active = with_phase(state, SculkSensorPhase::Active, power);
@@ -391,6 +404,15 @@ impl BlockBehaviour for SculkSensorBlock {
             SculkSensorPhase::Cooldown => SculkSensorPhase::Inactive,
             SculkSensorPhase::Inactive => return,
         };
+        if next == SculkSensorPhase::Cooldown {
+            let old_power = sculk_sensor_power(args.block, state);
+            let power = super::redstone_change(world, pos, state, old_power, 0);
+            if power > 0 {
+                let kept = with_phase(state, SculkSensorPhase::Active, power);
+                world.set_block_state_if(pos, kept, BlockFlags::NOTIFY_ALL, |old| old == state);
+                return;
+            }
+        }
         let updated = with_phase(state, next, 0);
         let original = world.get_live_block_entity(pos);
         if world

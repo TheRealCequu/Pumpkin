@@ -215,51 +215,69 @@ impl TripwireHookBlock {
             let future_hook_facing = start_hook_props.facing.opposite();
             let mut future_end_hook_state = future_hook_state;
             future_end_hook_state.facing = future_hook_facing;
-            world.set_block_state(
-                &end_hook_pos,
-                future_end_hook_state.to_state_id(&Block::TRIPWIRE_HOOK),
-                BlockFlags::NOTIFY_ALL,
-            );
-            Self::update_neighbors_on_axis(
-                &Block::TRIPWIRE_HOOK,
+            if start_hook_props.powered == future_powered
+                || super::may_switch(
+                    world,
+                    &end_hook_pos,
+                    world.get_block_state_id(&end_hook_pos),
+                    future_powered,
+                )
+            {
+                world.set_block_state(
+                    &end_hook_pos,
+                    future_end_hook_state.to_state_id(&Block::TRIPWIRE_HOOK),
+                    BlockFlags::NOTIFY_ALL,
+                );
+                Self::update_neighbors_on_axis(
+                    &Block::TRIPWIRE_HOOK,
+                    world,
+                    end_hook_pos,
+                    BlockDirection::from_cardinal_direction(future_hook_facing),
+                );
+                Self::play_sound(
+                    world,
+                    &end_hook_pos,
+                    future_attached,
+                    future_powered,
+                    start_hook_props.attached,
+                    start_hook_props.powered,
+                );
+            }
+        }
+
+        if start_hook_props.powered == future_powered
+            || super::may_switch(
                 world,
-                end_hook_pos,
-                BlockDirection::from_cardinal_direction(future_hook_facing),
-            );
+                &start_hook_pos,
+                world.get_block_state_id(&start_hook_pos),
+                future_powered,
+            )
+        {
             Self::play_sound(
                 world,
-                &end_hook_pos,
+                &start_hook_pos,
                 future_attached,
                 future_powered,
                 start_hook_props.attached,
                 start_hook_props.powered,
             );
-        }
 
-        Self::play_sound(
-            world,
-            &start_hook_pos,
-            future_attached,
-            future_powered,
-            start_hook_props.attached,
-            start_hook_props.powered,
-        );
-
-        if !skip_state_update && world.get_block(&start_hook_pos) == &Block::TRIPWIRE_HOOK {
-            let mut future_start_hook_state = future_hook_state;
-            future_start_hook_state.facing = start_hook_props.facing;
-            world.set_block_state(
-                &start_hook_pos,
-                future_start_hook_state.to_state_id(&Block::TRIPWIRE_HOOK),
-                BlockFlags::NOTIFY_ALL,
-            );
-            if notify_neighbors {
-                Self::update_neighbors_on_axis(
-                    &Block::TRIPWIRE_HOOK,
-                    world,
-                    start_hook_pos,
-                    BlockDirection::from_cardinal_direction(start_hook_props.facing),
+            if !skip_state_update && world.get_block(&start_hook_pos) == &Block::TRIPWIRE_HOOK {
+                let mut future_start_hook_state = future_hook_state;
+                future_start_hook_state.facing = start_hook_props.facing;
+                world.set_block_state(
+                    &start_hook_pos,
+                    future_start_hook_state.to_state_id(&Block::TRIPWIRE_HOOK),
+                    BlockFlags::NOTIFY_ALL,
                 );
+                if notify_neighbors {
+                    Self::update_neighbors_on_axis(
+                        &Block::TRIPWIRE_HOOK,
+                        world,
+                        start_hook_pos,
+                        BlockDirection::from_cardinal_direction(start_hook_props.facing),
+                    );
+                }
             }
         }
 
