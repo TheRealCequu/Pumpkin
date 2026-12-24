@@ -4,8 +4,13 @@ use pumpkin_data::game_rules::GameRuleValue;
 use pumpkin_protocol::java::server::play::SSetGameRule;
 
 impl JavaClient {
-    pub fn handle_set_game_rule(&self, player: &Player, packet: &SSetGameRule<'_>) {
-        if player.permission_lvl.load() < PermissionLvl::Two {
+    pub fn handle_set_game_rule(
+        &self,
+        server: &Server,
+        player: &Arc<Player>,
+        packet: &SSetGameRule<'_>,
+    ) {
+        if !Self::may_use_command(server, player, "gamerule") {
             warn!(
                 "Player {} tried to set game rules without required permissions",
                 player.gameprofile.name

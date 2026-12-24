@@ -4,7 +4,12 @@ use pumpkin_data::game_rules::GameRule;
 use pumpkin_protocol::java::client::play::CGameRuleValues;
 
 impl JavaClient {
-    pub fn handle_client_status(&self, player: &Arc<Player>, client_status: &SClientCommand) {
+    pub fn handle_client_status(
+        &self,
+        server: &Server,
+        player: &Arc<Player>,
+        client_status: &SClientCommand,
+    ) {
         player.update_last_action_time();
         match client_status.action_id.0 {
             SClientCommand::PERFORM_RESPAWN => {
@@ -19,7 +24,7 @@ impl JavaClient {
                 player.send_stats();
             }
             SClientCommand::REQUEST_GAMERULE_VALUES => {
-                self.send_game_rule_values(player);
+                self.send_game_rule_values(server, player);
             }
             _ => {
                 self.try_kick(&TextComponent::text("Invalid client status"));
@@ -27,8 +32,8 @@ impl JavaClient {
         }
     }
 
-    pub fn send_game_rule_values(&self, player: &Player) {
-        if player.permission_lvl.load() < PermissionLvl::Two {
+    pub fn send_game_rule_values(&self, server: &Server, player: &Arc<Player>) {
+        if !Self::may_use_command(server, player, "gamerule") {
             warn!(
                 "Player {} tried to request game rule values without required permissions",
                 player.gameprofile.name

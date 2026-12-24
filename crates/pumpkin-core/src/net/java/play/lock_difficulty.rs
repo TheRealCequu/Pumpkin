@@ -6,10 +6,10 @@ impl JavaClient {
     pub fn handle_lock_difficulty(
         &self,
         server: &Server,
-        player: &Player,
+        player: &Arc<Player>,
         packet: &SLockDifficulty,
     ) {
-        if player.permission_lvl.load() >= PermissionLvl::Two {
+        if Self::may_use_command(server, player, "difficulty") {
             server.set_difficulty_locked(packet.locked);
             info!(
                 "Player {} locked difficulty: {}",
