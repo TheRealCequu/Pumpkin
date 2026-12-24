@@ -2041,6 +2041,8 @@ impl Player {
                 self.gameprofile.name
             );
         }
+        // A death waits for the turn of the player, and no other tick comes for it.
+        self.run_tick_work();
         result
     }
 
