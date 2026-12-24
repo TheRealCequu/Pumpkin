@@ -1247,6 +1247,9 @@ impl ScreenHandlerFactory for VillagerEntity {
         let player_uuid =
             server_player.map_or_else(uuid::Uuid::nil, |p| p.get_entity().entity_uuid);
         if let Some(player) = server_player {
+            player
+                .merchant_screen
+                .store(Some((sync_id, self.get_entity().entity_id)));
             self.update_special_prices(player);
         }
         let offers = self

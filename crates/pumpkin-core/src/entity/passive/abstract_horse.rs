@@ -732,12 +732,16 @@ pub trait AbstractHorse: Animal + AgeableMob {
         let size = MountScreenHandler::get_inventory_size(
             usize::try_from(self.get_inventory_columns()).unwrap_or(0),
         );
-        let inventory = SimpleInventory::new(size);
         let mut current = self
             .horse_data()
             .inventory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if size == current.size() {
+            // An open menu goes on showing it.
+            return;
+        }
+        let inventory = SimpleInventory::new(size);
         for slot in 0..size.min(current.size()) {
             inventory.set_stack(slot, current.get_stack(slot));
         }

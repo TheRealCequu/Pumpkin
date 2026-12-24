@@ -549,6 +549,11 @@ impl ScreenHandlerFactory for WanderingTraderEntity {
         let server_player = player.as_any().downcast_ref::<Player>();
         let player_uuid =
             server_player.map_or_else(uuid::Uuid::nil, |p| p.get_entity().entity_uuid);
+        if let Some(player) = server_player {
+            player
+                .merchant_screen
+                .store(Some((sync_id, self.get_entity().entity_id)));
+        }
 
         let offers = self
             .offers

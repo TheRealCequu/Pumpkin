@@ -892,8 +892,10 @@ pub struct Player {
     pub open_container: AtomicCell<Option<u64>>,
     /// The block position of the currently open container screen (if any).
     pub open_container_pos: AtomicCell<Option<BlockPos>>,
-    /// Sync id and Bedrock equipment slot of an open mount screen.
-    bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
+    /// Sync id, entity id and Bedrock equipment slot of an open mount screen.
+    mount_screen: AtomicCell<Option<(u8, i32, usize)>>,
+    /// Sync id of the last trade screen and entity id of its merchant.
+    pub merchant_screen: AtomicCell<Option<(u8, i32)>>,
     /// The village position where Raid Omen was triggered.
     pub raid_omen_position: AtomicCell<Option<BlockPos>>,
     /// Starting position when riding a vehicle in lava (for advancement tracking).
@@ -1310,7 +1312,8 @@ impl Player {
             fall_fly_ticks: AtomicI32::new(0),
             open_container: AtomicCell::new(None),
             open_container_pos: AtomicCell::new(None),
-            bedrock_mount_screen: AtomicCell::new(None),
+            mount_screen: AtomicCell::new(None),
+            merchant_screen: AtomicCell::new(None),
             raid_omen_position: AtomicCell::new(None),
             entered_lava_pos: AtomicCell::new(None),
             tick_counter: AtomicI32::new(0),
@@ -9583,7 +9586,7 @@ impl Player {
                     *current = player_screen_handler;
                 }
                 self.open_container_pos.store(None);
-                self.bedrock_mount_screen.store(None);
+                self.mount_screen.store(None);
             }
         }
 
@@ -9873,6 +9876,9 @@ impl Player {
         self.increment_screen_handler_sync_id();
         let sync_id = self.screen_handler_sync_id.load(Ordering::Relaxed);
 
+        // The listeners of the event may ask for the mount.
+        self.mount_screen
+            .store(Some((sync_id, mount_id, bedrock_equip_slot)));
         let world = self.world();
         if let Some(server) = world.server.upgrade()
             && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
@@ -9896,8 +9902,8 @@ impl Player {
         }
 
         let screen_handler = create_handler(sync_id, &self.inventory);
-        self.bedrock_mount_screen
-            .store(Some((sync_id, bedrock_equip_slot)));
+        self.mount_screen
+            .store(Some((sync_id, mount_id, bedrock_equip_slot)));
         self.try_enqueue_packet_editioned(
             &COpenMountScreen::new(sync_id, inventory_columns.into(), mount_id),
             &CUpdateEquip {
@@ -9919,10 +9925,20 @@ impl Player {
 
     /// The Java slot shown in the single Bedrock equipment slot, if `window_id` is a mount screen.
     fn bedrock_mount_equip_slot(&self, window_id: u32) -> Option<usize> {
-        self.bedrock_mount_screen
+        self.mount_screen
             .load()
-            .filter(|(sync_id, _)| u32::from(*sync_id) == window_id)
-            .map(|(_, equip_slot)| equip_slot)
+            .filter(|(sync_id, ..)| u32::from(*sync_id) == window_id)
+            .map(|(.., equip_slot)| equip_slot)
+    }
+
+    /// The entity id of the mount or the merchant whose screen this is.
+    pub fn shown_entity(&self, window: u8, window_type: Option<WindowType>) -> Option<i32> {
+        let (sync_id, entity_id) = match window_type {
+            None => self.mount_screen.load().map(|(id, mount, _)| (id, mount))?,
+            Some(WindowType::Merchant) => self.merchant_screen.load()?,
+            Some(_) => return None,
+        };
+        (sync_id == window).then_some(entity_id)
     }
 
     pub fn open_handled_screen_direct(
