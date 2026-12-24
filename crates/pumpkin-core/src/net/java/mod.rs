@@ -37,7 +37,6 @@ use pumpkin_protocol::{
     },
     ser::{NetworkReadExt, NetworkWriteExt, WritingError},
 };
-use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
 use tokio::{
@@ -93,7 +92,6 @@ use pending::PendingConnection;
 use crate::command::{commands::phynix, context::command_source::Origin};
 use crate::containment::{contain_job, contain_task};
 use crate::entity::player::Player;
-use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
 use crate::net::{
     ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig, decrement_pending_bytes,
 };
@@ -502,132 +500,35 @@ impl JavaClient {
         }
     }
 
-    /// Sends chunks and reports a chunk as delivered once the writer confirms it.
-    pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
-        let mut outcome = ChunkSendOutcome::default();
-        // A handler calling back into this client cannot wait for its own writer. Checked
-        // before `ChunkSend` and the encoding, which the retry would repeat. Unreported
-        // chunks count as deferred.
+    /// The packet of a chunk that goes out ahead of the batches. `None` leaves it to them.
+    pub(crate) async fn encode_chunk(
+        &self,
+        server: &Arc<Server>,
+        world: &Arc<crate::world::World>,
+        chunk: SyncChunk,
+    ) -> Option<Bytes> {
+        // While a handler runs on the writer, `ChunkSend` and the encoding would be for nothing
+        // if it sends the player elsewhere. The retry repeats them.
         if self.writer_in_transform.load(Ordering::Acquire) {
-            return outcome;
+            return None;
         }
-        let player = self.player.load_full();
-        let Some(player) = player.as_ref() else {
-            return outcome;
-        };
-        let world = player.world();
-        let Some(server) = world.server.upgrade() else {
-            return outcome;
-        };
-
-        let valid_chunks = ChunkSend::filter(&server, &world, chunks).await;
-        outcome.record_cancelled(chunks, &valid_chunks);
-        if valid_chunks.is_empty() {
-            return outcome;
-        }
-        let valid_positions: Vec<_> = valid_chunks
-            .iter()
-            .map(|chunk| Vector2::new(chunk.x, chunk.z))
-            .collect();
-
+        let chunk = ChunkSend::filter(server, world, &[chunk]).await.pop()?;
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
         let (tx, rx) = oneshot::channel();
-        let cause = format!("the chunks for {}", self.gameprofile.name);
+        let cause = format!("a chunk for {}", self.gameprofile.name);
         server.compute_pool.spawn(contain_job(cause, move || {
-            let mut serialized = Vec::with_capacity(valid_chunks.len());
-            for chunk in valid_chunks {
-                let pos = Vector2::new(chunk.x, chunk.z);
-                let mut buf = Vec::with_capacity(32 * 1024);
-                let biomes = chunk_data::section_biomes(&chunk, &level);
-                let packet = CChunkData::new(&chunk, &biomes, has_skylight);
-                if let Err(err) = Self::write_packet(&packet, &mut buf) {
-                    error!("Failed to write chunk data: {err:?}");
-                    serialized.push((pos, None));
-                    continue;
+            let mut buf = Vec::with_capacity(32 * 1024);
+            let biomes = chunk_data::section_biomes(&chunk, &level);
+            let packet = CChunkData::new(&chunk, &biomes, has_skylight);
+            match Self::write_packet(&packet, &mut buf) {
+                Ok(()) => {
+                    let _ = tx.send(Bytes::from(buf));
                 }
-                serialized.push((pos, Some(Bytes::from(buf))));
+                Err(err) => error!("Failed to write chunk data: {err:?}"),
             }
-            let _ = tx.send(serialized);
         }));
-
-        let Ok(serialized) = rx.await else {
-            // Encoding task died -> counts as an encode failure for every chunk
-            outcome.failed.extend(
-                valid_positions
-                    .into_iter()
-                    .map(|pos| (pos, DeliveryFailure::Unencodable)),
-            );
-            return outcome;
-        };
-        if serialized.iter().all(|(_, data)| data.is_none()) {
-            outcome.failed.extend(
-                serialized
-                    .into_iter()
-                    .map(|(pos, _)| (pos, DeliveryFailure::Unencodable)),
-            );
-            return outcome;
-        }
-
-        let uses_chunk_batches = self.version.load() >= JavaMinecraftVersion::V_1_20_2;
-        if let Err(failure) = self.begin_chunk_send(uses_chunk_batches).await {
-            outcome
-                .failed
-                .extend(serialized.into_iter().map(|(pos, data)| {
-                    (
-                        pos,
-                        if data.is_some() {
-                            failure
-                        } else {
-                            DeliveryFailure::Unencodable
-                        },
-                    )
-                }));
-            return outcome;
-        }
-
-        // One FIFO per connection: batch start/data/end stay in enqueue order.
-        for (pos, chunk_data) in serialized {
-            let Some(chunk_data) = chunk_data else {
-                outcome.failed.push((pos, DeliveryFailure::Unencodable));
-                continue;
-            };
-            match self.send_tracked_chunk_packet(chunk_data).await {
-                Ok(()) => outcome.sent.push(pos),
-                Err(failure) => outcome.failed.push((pos, failure)),
-            }
-        }
-
-        // Every counted chunk has reached the writer's completion.
-        if uses_chunk_batches {
-            self.send_packet(&CChunkBatchEnd::new(outcome.sent.len() as u16))
-                .await;
-        }
-        outcome
-    }
-
-    async fn begin_chunk_send(&self, uses_chunk_batches: bool) -> Result<(), DeliveryFailure> {
-        if !uses_chunk_batches {
-            return Ok(());
-        }
-        let start = self
-            .serialize_packet(&CChunkBatchStart)
-            .map_err(|_| DeliveryFailure::Deferred)?;
-        self.send_tracked_chunk_packet(start).await
-    }
-
-    async fn send_tracked_chunk_packet(&self, data: Bytes) -> Result<(), DeliveryFailure> {
-        // The center chunk needs writer confirmation even without packet handlers.
-        if self
-            .send_and_wait(data, OutgoingPacket::high_priority, false)
-            .await
-        {
-            Ok(())
-        } else if self.is_closed() {
-            Err(DeliveryFailure::Deferred)
-        } else {
-            Err(DeliveryFailure::Cancelled)
-        }
+        rx.await.ok()
     }
 
     pub async fn enqueue_packet(&self, packet_data: Bytes) {
@@ -1780,6 +1681,7 @@ mod tests {
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
     use pumpkin_data::{dimension::Dimension, packet::clientbound::play::KEEP_ALIVE};
     use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+    use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::ChunkData;
     use std::time::Duration;
     use tokio::{sync::Notify, time::timeout};
@@ -1916,6 +1818,14 @@ mod tests {
             .register_blocking(handler.clone(), EventPriority::Normal, None);
 
         let deadline = Duration::from_secs(3);
+        let settled = async |ready| {
+            while {
+                let sender = player.chunk_sender.lock().unwrap();
+                sender.is_chunk_ready(&center) != ready || sender.is_chunk_sent(&center) != ready
+            } {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
         assert!(client.try_send_packet(&CKeepAlive::new(BLOCKING_KEEP_ALIVE_ID)));
         timeout(deadline, handler.entered.notified()).await?;
         timeout(deadline, world.send_center_chunk(&player)).await?;
@@ -1936,11 +1846,12 @@ mod tests {
         );
 
         timeout(deadline, world.send_center_chunk(&player)).await?;
-        assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
+        assert!(!player.chunk_sender.lock().unwrap().is_chunk_ready(&center));
+        timeout(deadline, settled(false)).await?;
 
         handler.cancel_chunk.store(false, Ordering::Relaxed);
         timeout(deadline, world.send_center_chunk(&player)).await?;
-        assert!(player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
+        timeout(deadline, settled(true)).await?;
         server.shutdown().await;
         Ok(())
     }

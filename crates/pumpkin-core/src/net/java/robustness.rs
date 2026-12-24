@@ -38,6 +38,7 @@ use pumpkin_protocol::{
     packet::MultiVersionJavaPacket,
     ser::{NetworkReadExt, NetworkReadSliceExt, NetworkWriteExt},
 };
+use pumpkin_util::math::vector3::Vector3;
 use tokio::{
     io::{DuplexStream, ReadHalf, WriteHalf, split},
     task::JoinHandle,
@@ -435,6 +436,42 @@ async fn packets_that_wait_for_a_tick_cannot_fill_the_memory() -> TestResult {
     assert!((8..=17).contains(&queued.count()));
     player.process_inbound_packets(|_| true);
     assert!(player.queue_inbound(packet()));
+    server.stop();
+    Ok(())
+}
+
+/// A plugin can wait for the world change of a player, and the whole server with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_reads_nothing_changes_worlds_at_once() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server_with(&folder, |config| {
+        config.networking.java.encryption = false;
+    })
+    .await?;
+    let (_client, player) = Client::join(&server, "Deaf").await?;
+    let java = player.client.java().ok_or("a Java client")?;
+    // More than the connection holds even compressed, so its writer is stuck from here on.
+    let mut filler = vec![0; 1 << 20];
+    rand::fill(&mut filler[..]);
+    let filler = Bytes::from(filler);
+    for _ in 0..4 {
+        assert!(java.try_enqueue_packet_data(filler.clone()));
+    }
+    let at_once = Duration::from_secs(20);
+    let overworld = player.world();
+    let nether = server.get_world_from_dimension(&Dimension::THE_NETHER);
+    let place = Vector3::new(8.5, 100.0, 8.5);
+    for world in [&nether, &overworld, &nether] {
+        let teleport = player.teleport_world(world.clone(), place, None, None);
+        assert!(tokio::time::timeout(at_once, teleport).await?);
+        assert!(Arc::ptr_eq(&player.world(), world));
+    }
+    player.living_entity.set_health(0.0);
+    tokio::time::timeout(at_once, player.respawn()).await?;
+    assert!(Arc::ptr_eq(&player.world(), &overworld));
+    assert!(!java.is_closed());
+    assert!(java.pending_bytes.load(Ordering::Relaxed) > 1 << 20);
+    java.close();
     server.stop();
     Ok(())
 }

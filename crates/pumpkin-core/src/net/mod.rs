@@ -16,7 +16,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use pumpkin_world::level::SyncChunk;
 use std::{
     net::{IpAddr, SocketAddr},
     num::NonZero,
@@ -448,15 +447,6 @@ impl ClientPlatform {
             }
             Self::Bedrock(bedrock) => bedrock.enqueue_spawn_packet(entity.as_ref()),
             Self::SimulatedPlayer(_) => {}
-        }
-    }
-
-    /// Reports the positions queued and why the others were not.
-    pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
-        match self {
-            Self::Java(java) => java.send_chunks(chunks).await,
-            Self::Bedrock(bedrock) => bedrock.send_chunks(chunks, None).await,
-            Self::SimulatedPlayer(_) => ChunkSendOutcome::default(),
         }
     }
 
