@@ -2,24 +2,40 @@ syntax = "proto3";
 package patchbukkit.events;
 
 import "patchbukkit/common/types.proto";
+import "patchbukkit/events/inventory_events.proto";
+import "patchbukkit/itemstack.proto";
 
 option java_multiple_files = true;
 option java_package = "patchbukkit.events";
 
+message EnchantmentLevel {
+  // With its namespace.
+  string enchantment = 1;
+  int32 level = 2;
+}
+
 message EnchantItemEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string item_name = 2;
-  int32 item_count = 3;
+  Window window = 2;
+  patchbukkit.itemstack.ItemStack item = 3;
   int32 option = 4;
   int32 exp_level_cost = 5;
+  repeated EnchantmentLevel enchantments = 6;
+  // What the button shows.
+  EnchantmentLevel hint = 7;
+}
+
+message EnchantmentOffer {
+  int32 cost = 1;
+  // Not there if the button shows nothing.
+  EnchantmentLevel enchantment = 2;
 }
 
 message PrepareItemEnchantEvent {
   patchbukkit.common.UUID player_uuid = 1;
-  string item_name = 2;
-  int32 item_count = 3;
-  repeated int32 level_requirements = 4;
-  repeated int32 enchantment_id = 5;
-  repeated int32 enchantment_level = 6;
-  int32 bookshelf_count = 7;
+  Window window = 2;
+  patchbukkit.itemstack.ItemStack item = 3;
+  // Of the three buttons.
+  repeated EnchantmentOffer offers = 4;
+  int32 bookshelf_count = 5;
 }

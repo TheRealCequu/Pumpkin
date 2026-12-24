@@ -1194,6 +1194,13 @@ impl LivingEntity {
                 approved.item.registry_key.to_string(),
                 planned,
             )
+            .with_item(
+                self.entity
+                    .world
+                    .load()
+                    .get_entity_by_id(item.get_entity().entity_id),
+                approved.item_count.saturating_sub(planned),
+            )
         }) {
             return None;
         }
@@ -3522,7 +3529,7 @@ impl LivingEntity {
                 killer_entity: killer,
                 direct_killer_entity: source,
                 position: Some(self.entity.pos.load()),
-                world_time: world.level_info.load().day_time as u64,
+                world_time: world.folder_info.load().day_time as u64,
                 damage_type: Some(damage_type),
                 tool,
                 is_raining: Some(world.is_raining()),
@@ -5864,17 +5871,21 @@ impl LivingEntity {
             inventory.set_stack_in_hand(hand, replacement);
         } else if exchanged || still_held {
             // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
+            let mut dropped = None;
             let rest = Self::apply_use_remainder(
                 &item,
                 stack,
                 player.gamemode.load() == GameMode::Creative,
                 |mut extra| {
                     if !player.inventory.insert_stack_anywhere(&mut extra) && !extra.is_empty() {
-                        player.drop_item(extra);
+                        dropped = Some(extra);
                     }
                 },
             );
             inventory.set_stack_in_hand(hand, rest);
+            if let Some(dropped) = dropped {
+                player.drop_item(dropped);
+            }
         }
 
         if let Some(cooldown) = item.get_use_cooldown() {

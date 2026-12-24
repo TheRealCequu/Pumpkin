@@ -57,7 +57,7 @@ use super::{
 };
 use crate::{
     entity::{EntityBase, projectile::ender_pearl::PearlLanding},
-    net::chunk_sender::{EncodedChunk, PreparedChunk},
+    net::chunk_sender::PreparedChunk,
     server::tick_rate_manager::RegionTurn,
 };
 
@@ -184,8 +184,6 @@ pub struct RegionState {
     natural_spawn_chunks: Mutex<NaturalSpawnChunkCache>,
     /// Start of the current second and the entities that left through portals in it.
     pub(super) portal_transfers: Mutex<Option<(Instant, u32)>>,
-    /// Chunk packets the region's players share during one tick.
-    pub encoded_chunks: DashMap<Vector2<i32>, EncodedChunk>,
     /// Odd while the block changes go out to the players.
     pub flushes: AtomicU64,
     /// Entities that rested in the last tick because no player was near, see
@@ -221,7 +219,6 @@ impl RegionState {
             island_schedule: Mutex::default(),
             natural_spawn_chunks: Mutex::default(),
             portal_transfers: Mutex::default(),
-            encoded_chunks: DashMap::new(),
             flushes: AtomicU64::new(0),
             resting_entities: AtomicUsize::new(0),
             average_tick: AtomicU64::new(0),
