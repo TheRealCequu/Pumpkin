@@ -132,6 +132,10 @@ struct DispenseContext<'a> {
 impl DispenseContext<'_> {
     /// Spawns `entity`. If that fails, the dispenser keeps the item.
     fn spawn(&self, entity: Arc<dyn EntityBase>) -> bool {
+        entity
+            .get_entity()
+            .shot_by_block
+            .store(Some(*self.position));
         let spawned = self.world.spawn_entity(entity);
         self.spawn_refused.set(!spawned);
         spawned

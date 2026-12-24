@@ -8285,9 +8285,13 @@ impl World {
         })
     }
 
+    fn note_origin(&self, entity: &Entity) {
+        entity.origin.get_or_init(|| (self.uuid, entity.pos.load()));
+    }
+
     #[expect(clippy::needless_pass_by_value)]
     pub fn spawn_entity_non_save(&self, entity: Arc<dyn EntityBase>) {
-        let _base_entity = entity.get_entity();
+        self.note_origin(entity.get_entity());
         self.entity_tracker.add_entity(&entity, self);
         self.spawn_state_of(entity.get_entity())
             .add_entity(self, entity.as_ref());
@@ -8509,6 +8513,7 @@ impl World {
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
+        self.note_origin(base_entity);
         self.spawn_state_of(entity.get_entity())
             .add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);

@@ -8,6 +8,8 @@ import net.kyori.adventure.text.Component;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.level.block.EntityBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -385,12 +387,14 @@ final class BlockEvents {
 
     /** The state that {@code id} stands for, at this block. The block itself can be another one. */
     static BlockState state(Block block, int id) {
-        return CraftBlockStates.getBlockState(
-            (CraftWorld) block.getWorld(),
-            new BlockPos(block.getX(), block.getY(), block.getZ()),
-            net.minecraft.world.level.block.Block.stateById(id),
-            null
-        );
+        CraftWorld world = (CraftWorld) block.getWorld();
+        BlockPos position = new BlockPos(block.getX(), block.getY(), block.getZ());
+        var state = net.minecraft.world.level.block.Block.stateById(id);
+        BlockEntity contents = null;
+        if (state.getBlock() instanceof EntityBlock holder && (contents = holder.newBlockEntity(position, state)) != null) {
+            contents.setLevel(world.getHandle());
+        }
+        return CraftBlockStates.getBlockState(world, position, state, contents);
     }
 
     static int id(BlockState state) {

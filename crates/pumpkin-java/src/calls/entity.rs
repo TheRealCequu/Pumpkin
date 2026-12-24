@@ -211,6 +211,16 @@ pub fn state(entity: &dyn EntityBase) -> EntityState {
             .get_mob()
             .and_then(|mob| mob.get_mob_entity().get_target())
             .map(|target| target.get_entity().entity_uuid.into()),
+        origin: base.origin.get().map(|(_, position)| vector(*position)),
+        origin_world: base.origin.get().map(|(world, _)| (*world).into()),
+        projectile_owner: entity
+            .get_projectile_owner()
+            .and_then(|owner| owner.uuid())
+            .map(Into::into),
+        shot_by_block: base
+            .shot_by_block
+            .load()
+            .map(|block| vector(block.to_f64())),
     }
 }
 

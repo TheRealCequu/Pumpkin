@@ -199,6 +199,8 @@ public final class ShadowBlockEntities {
             return live;
         }
         BlockEntity loaded = BlockEntity.loadStatic(place.pos(), state, data, level.registryAccess());
+        // The server keeps the color of a bed in one, for its other clients.
+        if (loaded == null && !(state.getBlock() instanceof EntityBlock)) return null;
         if (loaded == null) {
             throw new IllegalStateException("Java can't read the block entity at " + pos + ": " + data);
         }
