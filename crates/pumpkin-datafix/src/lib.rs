@@ -369,6 +369,47 @@ mod tests {
     }
 
     #[test]
+    fn upgrades_the_maps_that_villagers_sell() {
+        let mut monument = NbtCompound::new();
+        monument.put_string("type", "minecraft:monument".to_string());
+        let mut decorations = NbtCompound::new();
+        decorations.put_compound("+", monument);
+        let mut components = NbtCompound::new();
+        components.put_compound("minecraft:map_decorations", decorations);
+        components.put_int("minecraft:map_color", 0x123456);
+        let mut map = NbtCompound::new();
+        map.put_string("id", "minecraft:filled_map".to_string());
+        map.put_compound("components", components);
+        let mut recipe = NbtCompound::new();
+        recipe.put_compound("sell", map);
+        let mut offers = NbtCompound::new();
+        offers.put_list("Recipes", vec![NbtTag::Compound(recipe)]);
+        let mut villager = NbtCompound::new();
+        villager.put_string("id", "minecraft:villager".to_string());
+        villager.put_compound("Offers", offers);
+        let mut chunk = NbtCompound::new();
+        chunk.put_int("DataVersion", 4671);
+        chunk.put_list("Entities", vec![NbtTag::Compound(villager)]);
+
+        assert!(update_to_current(
+            DataFixType::EntityChunk,
+            &mut chunk,
+            4671,
+            &FixContext::default(),
+        ));
+
+        let sold = chunk.get_list("Entities").unwrap()[0]
+            .extract_compound()
+            .and_then(|villager| villager.get_compound("Offers"))
+            .and_then(|offers| offers.get_list("Recipes")?[0].extract_compound())
+            .and_then(|recipe| recipe.get_compound("sell"))
+            .unwrap();
+        assert_eq!(sold.get_string("id"), Some("minecraft:ocean_monument_map"));
+        let components = sold.get_compound("components").unwrap();
+        assert!(!components.has("minecraft:map_color"));
+    }
+
+    #[test]
     fn upgrades_1_21_11_level_entities_and_bed_block_entity() {
         let mut level = NbtCompound::new();
         level.put_int("DataVersion", 4671);

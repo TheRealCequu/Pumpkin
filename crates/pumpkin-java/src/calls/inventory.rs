@@ -11,7 +11,7 @@ use std::{
 };
 
 use pumpkin_core::{
-    block::entities::BlockEntity,
+    block::blocks::chests::unpack_loot_table,
     entity::{
         EntityBase,
         player::{Player, held_calls::HeldCalls},
@@ -293,11 +293,17 @@ impl Source {
                 world,
                 position,
                 kind,
-            } => claim_block(*world, position, Access::Write)?
-                .get_block_entity(position)
-                .filter(|block| block.resource_location() == *kind)
-                .and_then(BlockEntity::get_inventory)
-                .map(Slots::Inventory),
+            } => {
+                let world = claim_block(*world, position, Access::Write)?;
+                world
+                    .get_block_entity(position)
+                    .filter(|block| block.resource_location() == *kind)
+                    .and_then(|block| {
+                        unpack_loot_table(&world, block.as_ref(), None);
+                        block.get_inventory()
+                    })
+                    .map(Slots::Inventory)
+            }
             Self::Screen {
                 player,
                 screen,

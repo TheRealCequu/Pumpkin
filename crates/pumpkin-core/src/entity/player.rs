@@ -20,6 +20,7 @@ pub(crate) use client_move::FLOATING_MIN_RISE;
 pub use client_move::{ClientMove, ClientMoveOutcome, MovesThisTick};
 
 use core::f32;
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
@@ -823,6 +824,12 @@ impl Drop for Respawning {
 
 /// In [`Player::hits`]: the player leaves, and nothing hits them any more.
 const LEAVING: u32 = 1 << 31;
+/// Plugins hear that the player leaves, and may still deal hits, see [`Player::hit_by_plugin`].
+const LEAVE_EVENT: u32 = 1 << 30;
+
+thread_local! {
+    static PLUGIN_HITS: Cell<bool> = const { Cell::new(false) };
+}
 
 struct RespawnMoves<'a>(&'a Player);
 
@@ -1988,7 +1995,7 @@ impl Player {
         }
     }
 
-    fn is_leaving(&self) -> bool {
+    pub fn is_leaving(&self) -> bool {
         self.hits.load(Ordering::Acquire) & LEAVING != 0
     }
 
@@ -2001,7 +2008,40 @@ impl Player {
     pub(crate) fn begin_hit(&self) -> Option<Hit<'_>> {
         let hits = self.hits.fetch_add(1, Ordering::AcqRel);
         let hit = Hit(&self.hits);
-        (hits & LEAVING == 0).then_some(hit)
+        (hits & LEAVING == 0 || (hits & LEAVE_EVENT != 0 && PLUGIN_HITS.get())).then_some(hit)
+    }
+
+    /// The hits that `hit` deals also reach a player whose leave event runs. Others do not: the
+    /// plugins may have put the inventory in order already.
+    pub fn hit_by_plugin<T>(hit: impl FnOnce() -> T) -> T {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                PLUGIN_HITS.set(self.0);
+            }
+        }
+        let _restore = Restore(PLUGIN_HITS.replace(true));
+        hit()
+    }
+
+    /// Lets plugins kill the player in the event that tells them of the end of the connection.
+    /// Everything that hits do is over when this returns.
+    pub(crate) async fn during_leave_event<T>(&self, event: impl Future<Output = T>) -> T {
+        self.hits.fetch_or(LEAVE_EVENT, Ordering::AcqRel);
+        let result = event.await;
+        self.hits.fetch_and(!LEAVE_EVENT, Ordering::AcqRel);
+        let hits_end = async {
+            while self.hits.load(Ordering::Acquire) & !LEAVING != 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        if timeout(LAST_TICK_WAIT, hits_end).await.is_err() {
+            warn!(
+                "Saving {} while something still hits them: it takes too long",
+                self.gameprofile.name
+            );
+        }
+        result
     }
 
     /// Like [`Self::begin_hit`], but also for the end of a hit that began before the player left.
@@ -6659,16 +6699,6 @@ impl Player {
                 player.get_entity().set_rotation(yaw, pitch);
                 player.get_entity().last_pos.store(position);
 
-                if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_nether".to_string(),
-                    });
-                } else if new_world.dimension == pumpkin_data::dimension::Dimension::THE_END {
-                    self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
-                        dimension: "the_end".to_string(),
-                    });
-                }
-
                 let last_death_location = self
                     .last_death_location
                     .lock()
@@ -6759,6 +6789,13 @@ impl Player {
                 }
 
                 drop(moving);
+                let entered = if new_world.dimension == Dimension::THE_NETHER {
+                    Some("the_nether")
+                } else if new_world.dimension == Dimension::THE_END {
+                    Some("the_end")
+                } else {
+                    None
+                };
                 let changed_world_event = crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent {
                     player: player.clone(),
                     from_world: current_world,
@@ -6766,6 +6803,13 @@ impl Player {
                     cancelled: false,
                 };
                 server.plugin_manager.fire(&server, changed_world_event).await;
+                // Plugins hear of the advancement and may send the player on to another world, so
+                // `moving` has to be free.
+                if let Some(dimension) = entered {
+                    self.trigger_advancement(advancement::trigger::AdvancementTrigger::EnterDimension {
+                        dimension: dimension.to_string(),
+                    });
+                }
                 return true;
             }
         }}
@@ -6912,7 +6956,13 @@ impl Player {
         let world = self.world();
         if let Some(server) = world.server.upgrade()
             && server.plugin_manager.has_handlers::<PlayerTeleportEvent>()
-            && let Some(player_arc) = world.get_online_player_by_uuid(self.gameprofile.id)
+            && let Some(player_arc) = world
+                .get_online_player_by_uuid(self.gameprofile.id)
+                // Teleported to a world already that they do not enter any more.
+                .or_else(|| {
+                    self.is_leaving()
+                        .then(|| server.get_player_by_uuid(self.gameprofile.id))?
+                })
         {
             let mut event = PlayerTeleportEvent {
                 player: player_arc,
@@ -6944,6 +6994,34 @@ impl Player {
             ));
         }
         Some((to_world.clone(), position, yaw, pitch))
+    }
+
+    /// Decides where a player comes back while plugins hear that they leave. Returns false if a plugin cancelled it.
+    pub fn teleport_leaving(
+        &self,
+        world: &Arc<World>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        cause: TeleportCause,
+    ) -> bool {
+        let Some((world, position, yaw, pitch)) =
+            self.fire_teleport_event(world, position, yaw, pitch, cause)
+        else {
+            return false;
+        };
+        let entity = self.get_entity();
+        entity.set_pos(position);
+        if !Arc::ptr_eq(&world, &self.world()) {
+            entity.set_world(world);
+        }
+        entity.set_rotation(
+            yaw.unwrap_or_else(|| entity.yaw.load()),
+            pitch.unwrap_or_else(|| entity.pitch.load()),
+        );
+        // The vehicle stays where it is.
+        self.root_vehicle_uuid.store(None);
+        true
     }
 
     /// Takes the player to the world that a plugin chose in the event of a teleport.
@@ -11565,6 +11643,7 @@ impl EntityBase for Player {
                 .store(false, Ordering::Relaxed);
         }
 
+        self.get_entity().adopt_bukkit_values();
         self.has_played_before.store(
             nbt.get_bool("HasPlayedBefore").unwrap_or(false),
             Ordering::Relaxed,
