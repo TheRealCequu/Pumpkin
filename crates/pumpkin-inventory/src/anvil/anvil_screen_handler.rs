@@ -271,6 +271,11 @@ impl AnvilScreenHandler {
     }
 
     #[must_use]
+    pub fn item_name(&self) -> Option<&str> {
+        self.item_name.as_deref()
+    }
+
+    #[must_use]
     pub fn get_cost(&self) -> i32 {
         self.repair_cost.load(Ordering::Relaxed)
     }
@@ -278,6 +283,11 @@ impl AnvilScreenHandler {
     #[allow(clippy::too_many_lines)]
     pub fn create_result(&mut self, has_infinite_materials: bool) {
         let input = self.inventory.get_stack(0);
+        let inputs = vec![input.clone(), self.inventory.get_stack(1)];
+        let settings = format!("{has_infinite_materials} {:?}", self.item_name);
+        if !self.behaviour.result.is_outdated(inputs, settings) {
+            return;
+        }
         self.only_renaming.store(false, Ordering::Relaxed);
         self.set_repair_cost(1);
         let mut price: i32 = 0;
@@ -493,6 +503,14 @@ impl ScreenHandler for AnvilScreenHandler {
             }
         }
         self.inventory.set_stack(2, ItemStack::EMPTY.clone());
+    }
+
+    fn result_slot(&self) -> Option<usize> {
+        Some(2)
+    }
+
+    fn inputs_changed(&mut self, player: &dyn InventoryPlayer) {
+        self.create_result(player.has_infinite_materials());
     }
 
     fn quick_move(&mut self, player: &dyn InventoryPlayer, slot_index: i32) -> ItemStack {

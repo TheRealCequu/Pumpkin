@@ -41,6 +41,7 @@ use crate::{chunk::Chunk, commands};
 
 /// Slots of `InventoryMenu`.
 const INVENTORY_SLOTS: usize = 46;
+const HOTBAR_SLOT: usize = 36;
 /// The main inventory and the hotbar, the last slots of every window that shows them.
 const CARRIED_SLOTS: usize = 36;
 const FIRST_CARRIED_SLOT: usize = 9;
@@ -198,6 +199,19 @@ impl View {
     /// The next click says that the cursor will be empty. The server only sends what differs.
     pub fn expect_empty_cursor(&mut self) {
         self.cursor = Value::Null;
+    }
+
+    /// A client takes what it drops out of the hand itself.
+    pub fn expect_drop(&mut self, all: bool) {
+        let Some(held) = self.inventory.get_mut(HOTBAR_SLOT + usize::from(self.held)) else {
+            return;
+        };
+        let count = held["count"].as_i64().unwrap_or(0);
+        if all || count <= 1 {
+            *held = Value::Null;
+        } else {
+            held["count"] = (count - 1).into();
+        }
     }
 
     /// Takes in one packet of the play state. A packet that can't be read is written down, the

@@ -325,3 +325,99 @@ def chunky_pregenerates(t):
             [t.server.probe(f"chunk-generated world {(x - 80) // 16} {(z - 80) // 16}"),
              t.server.probe(f"chunk-generated world {(x + 80) // 16} {(z + 80) // 16}")])
     t.equal("but none beside them", False, t.server.probe(f"chunk-generated world {x // 16 + 40} {z // 16}"))
+
+
+@test(alone=True, nether=True, broken={"the plugin changes the other world": "a rule of one world"})
+def rules_per_world(t):
+    """Game rules and the difficulty belong to one world, also for commands and after a restart."""
+    ask = t.server.probe
+
+    def rules():
+        values = [ask(f"settings {world}") for world in ("world", "world_nether")]
+        return [[each["difficulty"], each["rule keep_inventory"], each["rule random_tick_speed"]] for each in values]
+
+    ask("world-set world setDifficulty HARD")
+    changed = "world" if t.broken_by("the plugin changes the other world") else "world_nether"
+    ask(f"rule {changed} random_tick_speed 5")
+    t.equal("a rule of one world", [3, 5], [rules()[0][2], rules()[1][2]])
+    ask("world-set world_nether setDifficulty EASY")
+    ask("rule world keep_inventory true")
+    t.equal("each world has its own", [["HARD", True, 3], ["EASY", False, 5]], rules())
+
+    t.like("a command for another world", "set to 9",
+           t.query("execute in minecraft:the_nether run gamerule minecraft:random_tick_speed 9", "random_tick_speed.*"))
+    t.like("and its difficulty", "Peaceful",
+           t.query("execute in minecraft:the_nether run difficulty peaceful", "difficulty has been.*"))
+    expected = [["HARD", True, 3], ["PEACEFUL", False, 9]]
+    t.equal("only that world has them", expected, rules())
+
+    t.server.stop()
+    t.server.start()
+    t.equal("all of it is there after a restart", expected, rules())
+
+
+@test(alone=True, broken={"the plugin sets nothing": "the client gives up chunks"})
+def limits_of_a_world(t):
+    """View distance, simulation distance, the most monsters and saving, from a plugin for one world."""
+    ask = t.server.probe
+    limits = lambda: [*ask("settings world")["distances"], ask("settings world")["auto save"]]
+    bot = t.bot("Viewer", game_mode="creative")
+    x, y, z = (int(value) for value in bot.position())
+    far = [x + 4 * 16, -61, z]
+    t.equal("the client has a far chunk", True, bool(bot.wait_block(*far, "minecraft:")))
+    if not t.broken_by("the plugin sets nothing"):
+        ask("world-set world setViewDistance 2")
+        ask("world-set world setSimulationDistance 2")
+    deadline = time.monotonic() + 10
+    while bot.block(*far) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    t.equal("the client gives up chunks", None, bot.block(*far))
+    t.equal("a plugin reads them", [2, 2, True], limits())
+    ask("world-set world setViewDistance 6")
+    t.equal("and gets them back", True, bool(bot.wait_block(*far, "minecraft:", seconds=15)))
+
+    ask("world-set world setAutoSave false")
+    t.equal("no saving", False, limits()[2])
+    t.console("save-on")
+    t.equal("until a command turns it on", True, limits()[2])
+
+    ask("world-set world setSimulationDistance 6")
+    monsters = lambda: any(each["type"] in ("zombie", "skeleton", "creeper", "spider", "slime") for each in bot.entities())
+    ask("world-set world setSpawnLimit MONSTER 0")
+    t.console("difficulty hard", "time set midnight")
+    for _ in range(4):  # Slimes split when they die.
+        t.console("kill @e[type=!player]")
+        time.sleep(2)
+    t.equal("no monsters with a limit of 0", False, monsters())
+    ask("world-set world setSpawnLimit MONSTER -1")
+    deadline = time.monotonic() + 40
+    while not monsters() and time.monotonic() < deadline:
+        time.sleep(1)
+    t.equal("monsters with the limit of the game", True, monsters())
+
+
+@test(alone=True)
+def spawn_and_queries(t):
+    """The spawn point of a new flat world, and what `time query` and `forceload query` answer."""
+    t.equal("the spawn of a new flat world", "0.0,-60.0,0.0 0.0", t.server.probe("settings world")["spawn"])
+
+    t.console("gamerule advance_time false", "time set 30000")
+    asked = {
+        "time query minecraft:day": "Timeline minecraft:day is at 6000",
+        "time query day": "Timeline minecraft:day is at 6000",
+        "time query day repetition": "Timeline minecraft:day has passed 1 ",
+        "time query minecraft:day repetition": "Timeline minecraft:day has passed 1 ",
+        "time query minecraft:moon": "Timeline minecraft:moon is at 30000",
+        "time query minecraft:early_game": "Timeline minecraft:early_game is at 30000",
+        "time of minecraft:overworld query minecraft:villager_schedule": "Timeline minecraft:villager_schedule is at 6000",
+        "time of minecraft:the_end query minecraft:day": "Timeline minecraft:day is not valid for clock minecraft:the_end",
+        "time query minecraft:nothing": "Can't find element 'minecraft:nothing' of type 'minecraft:timeline'",
+        "forceload query": "No force loaded chunks were found in minecraft:overworld",
+        "forceload query 0 0": r"Chunk at \[0, 0\] in minecraft:overworld is not marked for force loading",
+    }
+    for command, answer in asked.items():
+        t.like(command, answer, t.query(command, "Timeline.*|Can't find.*|.*force load.*|The time.*|Incorrect.*|Unknown.*"))
+    t.console("forceload add 0 0", "forceload add -16 32")
+    t.like("all forced chunks", r"2 force loaded chunks were found in minecraft:overworld at: \[0, 0\], \[-1, 2\]",
+           t.query("forceload query", ".*force loaded chunk.*"))
+    t.like("one of them", "is marked for force loading", t.query("forceload query 0 0", "Chunk at.*"))

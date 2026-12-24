@@ -11,6 +11,7 @@ use crate::block::{
 use crate::entity::item::ItemEntity;
 use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::block::block_dispense::BlockDispenseEvent;
+use crate::plugin::inventory::inventory_move_item::InventoryMoveItemEvent;
 use crate::world::World;
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
 
@@ -204,26 +205,30 @@ impl BlockBehaviour for DropperBlock {
                 let direction = props.facing.to_block_direction();
                 let target_pos = args.position.offset(direction.to_offset());
 
-                if let Some(container) =
-                    HopperBlockEntity::get_container_at(args.world, &target_pos)
-                {
-                    // Taken and restored under the slot lock, a hopper filling the dropper meanwhile keeps its items.
-                    let Some(one_item) = HopperBlockEntity::take_one(dropper, slot_index, &item)
-                    else {
-                        return;
-                    };
-                    if !HopperBlockEntity::add_item(
-                        Some(dropper),
-                        container.as_ref(),
-                        one_item.clone(),
-                        Some(direction.opposite()),
-                    )
-                    .is_empty()
-                        && let Some(leftover) =
-                            HopperBlockEntity::put_back(dropper, slot_index, one_item)
-                    {
-                        let _exempt = ExemptionScope::enter(Exemption::Items);
-                        args.world.drop_stack(args.position, leftover);
+                if let Some((container, entity)) = HopperBlockEntity::find_container(
+                    args.world,
+                    &target_pos,
+                    target_pos.to_centered_f64(),
+                ) {
+                    let moved = args.world.plugin_event(|| {
+                        InventoryMoveItemEvent::new(
+                            args.world.clone(),
+                            (*args.position, None),
+                            (target_pos, entity),
+                            item.copy_with_count(1),
+                            true,
+                        )
+                    });
+                    if moved.as_ref().is_none_or(|event| !event.cancelled) {
+                        HopperBlockEntity::move_one(
+                            args.world,
+                            args.position,
+                            dropper,
+                            (slot_index, &item),
+                            container.as_ref(),
+                            Some(direction.opposite()),
+                            moved.map(|event| event.item),
+                        );
                     }
                     return;
                 }

@@ -53,6 +53,7 @@ pub const fn sky_descended(level: u8, opacity: u8) -> u8 {
 pub trait LightProvider {
     fn proto_sections(chunk: &ProtoChunk) -> &[LightContainer];
     fn proto_sections_mut(chunk: &mut ProtoChunk) -> &mut [LightContainer];
+    fn level_sections(light: &ChunkLight) -> &[LightContainer];
     fn level_sections_mut(light: &mut ChunkLight) -> &mut [LightContainer];
     /// Missing proto section.
     const PROTO_MISSING: u8;
@@ -127,6 +128,10 @@ impl LightProvider for BlockLightProvider {
         &mut chunk.light.block_light
     }
     #[inline]
+    fn level_sections(light: &ChunkLight) -> &[LightContainer] {
+        &light.block_light
+    }
+    #[inline]
     fn level_sections_mut(light: &mut ChunkLight) -> &mut [LightContainer] {
         &mut light.block_light
     }
@@ -150,6 +155,10 @@ impl LightProvider for SkyLightProvider {
     #[inline]
     fn proto_sections_mut(chunk: &mut ProtoChunk) -> &mut [LightContainer] {
         &mut chunk.light.sky_light
+    }
+    #[inline]
+    fn level_sections(light: &ChunkLight) -> &[LightContainer] {
+        &light.sky_light
     }
     #[inline]
     fn level_sections_mut(light: &mut ChunkLight) -> &mut [LightContainer] {

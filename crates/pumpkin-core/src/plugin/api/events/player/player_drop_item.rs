@@ -1,4 +1,4 @@
-use crate::entity::player::Player;
+use crate::entity::{EntityBase, player::Player};
 use pumpkin_macros::{Event, cancellable};
 use std::sync::Arc;
 
@@ -14,6 +14,9 @@ pub struct PlayerDropItemEvent {
 
     /// The stack count of dropped items.
     pub count: u8,
+
+    /// The item as it will lie there. No world has it yet, and it has left the inventory already.
+    pub item: Option<Arc<dyn EntityBase>>,
 }
 
 impl PlayerDropItemEvent {
@@ -23,7 +26,14 @@ impl PlayerDropItemEvent {
             player,
             item_name,
             count,
+            item: None,
             cancelled: false,
         }
+    }
+
+    #[must_use]
+    pub fn with_item(mut self, item: Arc<dyn EntityBase>) -> Self {
+        self.item = Some(item);
+        self
     }
 }

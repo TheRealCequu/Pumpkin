@@ -144,11 +144,7 @@ impl Slots {
         };
         match self {
             // The next tick tells the client, also about armor and its attributes.
-            Self::Player(player) => {
-                let inventory = player.inventory();
-                let current = inventory.get_slot(slot);
-                same(&current, old) && inventory.replace_slot(slot, &current, new.clone())
-            }
+            Self::Player(player) => player.inventory().update_locked(slot, &mut swap),
             Self::Inventory(inventory) => {
                 let written = inventory.update_stack(slot, &mut swap);
                 if written {
@@ -176,7 +172,8 @@ impl Slots {
                 written
             }
             Self::Screen(player, screen, slots) => {
-                let _held = HeldCalls::start(player);
+                // The mirror is locked, and the listeners would need it.
+                let _held = HeldCalls::start_quietly(player);
                 let mut screen = screen.lock().unwrap_or_else(PoisonError::into_inner);
                 let behaviour = screen.get_behaviour();
                 let written = match slots.get(slot) {
@@ -189,6 +186,7 @@ impl Slots {
                 };
                 if written {
                     // Works out what an anvil or a crafting grid makes of it.
+                    screen.inputs_changed(player.as_ref());
                     screen.send_content_updates();
                 }
                 written
@@ -515,6 +513,11 @@ pub fn update_inventory(player: common::Uuid) -> CallResult<()> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .sync_state();
+    Ok(())
+}
+
+pub fn ask_about_result(player: common::Uuid) -> CallResult<()> {
+    claim_player(calls::id(Some(&player))?, Access::Write)?.ask_about_result();
     Ok(())
 }
 
