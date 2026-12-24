@@ -1,7 +1,12 @@
 package org.patchbukkit.events;
 
+import com.destroystokyo.paper.network.PaperNetworkClient;
+import com.destroystokyo.paper.profile.CraftPlayerProfile;
 import com.google.common.net.InetAddresses;
+import com.mojang.authlib.GameProfile;
 import com.mojang.datafixers.util.Either;
+import io.netty.channel.embedded.EmbeddedChannel;
+import io.papermc.paper.connection.PaperPlayerLoginConnection;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import java.net.InetAddress;
@@ -15,11 +20,13 @@ import net.minecraft.advancements.AdvancementHolder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.Connection;
+import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundResourcePackPacket;
 import net.minecraft.network.protocol.common.custom.DiscardedPayload;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.network.ServerLoginPacketListenerImpl;
 import net.minecraft.util.Unit;
 import net.minecraft.world.attribute.BedRule;
 import net.minecraft.world.attribute.EnvironmentAttributes;
@@ -47,6 +54,7 @@ import org.bukkit.event.Event.Result;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.player.AsyncPlayerPreLoginEvent;
 import org.bukkit.event.player.PlayerAdvancementDoneEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
@@ -74,9 +82,9 @@ import org.bukkit.event.player.PlayerVelocityEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.util.Vector;
-import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bootstrap.HeadlessPaperServer;
 import org.patchbukkit.bootstrap.PlayerBridge;
+import org.patchbukkit.bootstrap.ShadowEntities;
 import org.patchbukkit.bridge.BridgeUtils;
 import org.patchbukkit.bridge.Convert;
 import org.patchbukkit.network.ShadowChat;
@@ -158,19 +166,55 @@ final class PlayerEvents {
     }
 
     private static Fired asyncPreLogin(patchbukkit.events.AsyncPlayerPreLoginEvent data, boolean refused) {
+        UUID id = BridgeUtils.convertUuid(data.getPlayerUuid());
+        InetSocketAddress address = new InetSocketAddress(InetAddresses.forString(data.getIpAddress()), data.getPort());
+        Connection network = new Connection(PacketFlow.SERVERBOUND);
+        network.channel = new EmbeddedChannel();
+        network.address = address;
+        String hostname = "";
+        if (!data.getHost().isEmpty()) {
+            network.virtualHost = PaperNetworkClient.prepareVirtualHost(data.getHost(), data.getHostPort());
+            hostname = network.virtualHost.getHostString() + ":" + network.virtualHost.getPort();
+        }
+        ServerLoginPacketListenerImpl listener =
+            new ServerLoginPacketListenerImpl(HeadlessPaperServer.get(), network, false);
+        listener.requestedUsername = data.getPlayerName();
+        listener.requestedUuid = id;
+        listener.resolvedUserProfile = new GameProfile(id, data.getPlayerName());
+        LoggingIn connection = new LoggingIn(listener);
         AsyncPlayerPreLoginEvent event = new AsyncPlayerPreLoginEvent(
-            data.getPlayerName(),
-            InetAddresses.forString(data.getIpAddress()),
-            BridgeUtils.convertUuid(data.getPlayerUuid())
+            data.getPlayerName(), address.getAddress(), address, id, false,
+            new CraftPlayerProfile(id, data.getPlayerName()), hostname, connection
         );
         if (refused) event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, Convert.text(data.getKickMessage()));
         return new Fired(event, answer -> {
-            boolean kicked = event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED;
-            answer.setCancelled(kicked);
-            if (kicked) {
-                answer.setAsyncPlayerPreLogin(data.toBuilder().setKickMessage(Convert.json(event.kickMessage())));
+            Component message = connection.kickMessage;
+            if (event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) message = event.kickMessage();
+            answer.setCancelled(message != null);
+            if (message != null) {
+                answer.setAsyncPlayerPreLogin(data.toBuilder().setKickMessage(Convert.json(message)));
             }
         });
+    }
+
+    /** A client that is about to log in. What plugins send it here gets lost. */
+    private static final class LoggingIn extends PaperPlayerLoginConnection {
+
+        private volatile Component kickMessage;
+
+        LoggingIn(ServerLoginPacketListenerImpl listener) {
+            super(listener);
+        }
+
+        @Override
+        public void disconnect(Component reason) {
+            this.kickMessage = reason;
+        }
+
+        @Override
+        public boolean isConnected() {
+            return this.kickMessage == null;
+        }
     }
 
     private static Fired login(patchbukkit.events.PlayerLoginEvent data, boolean refused) {
@@ -219,6 +263,9 @@ final class PlayerEvents {
             data.getKicked() ? PlayerQuitEvent.QuitReason.KICKED : PlayerQuitEvent.QuitReason.DISCONNECTED
         );
         return new Fired(event, answer -> {
+            // The player goes out of the world, and their own inventory closes.
+            CraftEventFactory.handleInventoryCloseEvent(
+                handle(data.getPlayerUuid()), InventoryCloseEvent.Reason.UNLOADED);
             ShadowPlayers.leave(id);
             Component message = event.quitMessage();
             if (isEmpty(message)) {

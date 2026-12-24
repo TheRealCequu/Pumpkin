@@ -1,5 +1,6 @@
 package org.patchbukkit.network;
 
+import com.destroystokyo.paper.network.PaperNetworkClient;
 import com.google.protobuf.ByteString;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
@@ -312,7 +313,7 @@ public final class ShadowPlayers {
         connection.protocolVersion = profile.getProtocolVersion();
         connection.hostname = profile.getHostname();
         if (!profile.getHostname().isEmpty()) {
-            connection.virtualHost = InetSocketAddress.createUnresolved(profile.getHostname(), server.getPort());
+            connection.virtualHost = PaperNetworkClient.prepareVirtualHost(profile.getHostname(), server.getPort());
         }
         player.connection = new ServerGamePacketListenerImpl(
             server, connection, player, CommonListenerCookie.createInitial(gameProfile, false));

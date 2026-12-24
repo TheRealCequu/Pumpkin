@@ -1416,6 +1416,8 @@ impl ToFromWasmEvent for AsyncPlayerPreLoginEvent {
             ip_address: data.ip_address.parse().unwrap_or_else(|_| {
                 std::net::SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 0)
             }),
+            // `apply_wasm_event` keeps what the server knows.
+            server_address: (String::new(), 0),
             kick_message: consume_text_component(state, &data.kick_message),
             cancelled: data.cancelled,
         }
