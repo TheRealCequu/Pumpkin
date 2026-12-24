@@ -40,7 +40,9 @@ use pumpkin_world::chunk::io::write_failed;
 use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::{Level, LevelFolder};
 use pumpkin_world::world::WorldPortalExt;
-use pumpkin_world::world_info::data_files::{adopt_dimension_rules, read_world_gen_settings};
+use pumpkin_world::world_info::data_files::{
+    adopt_dimension_rules, has_world_gen_settings, holds_a_world, read_world_gen_settings,
+};
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
@@ -393,7 +395,7 @@ impl Server {
                 }
                 level_info
             }
-            Err(WorldInfoError::InfoNotFound) if read_world_gen_settings(&world_path).is_none() => {
+            Err(WorldInfoError::InfoNotFound) if !holds_a_world(&world_path) => {
                 warn!(
                     "No {LEVEL_DAT_FILE_NAME} in {}, creating a new world with seed {}",
                     world_path.display(),
@@ -1039,6 +1041,9 @@ impl Server {
             Ok(info) => info,
             Err(WorldInfoError::InfoNotFound) => {
                 let Some(settings) = read_world_gen_settings(path) else {
+                    if has_world_gen_settings(path) {
+                        return Err(format!("the saved seed in {} is damaged", path.display()));
+                    }
                     return Ok(None);
                 };
                 let mut info = LevelData::default(Seed(settings.seed as u64));
@@ -1508,6 +1513,7 @@ impl Server {
         let world_path = self.basic_config.get_world_path();
         self.datapack_manager
             .load_all(&world_path, &enabled_packs, &self.recipe_manager);
+        self.datapack_manager.warn_about_broken_functions(server);
 
         let source = crate::command::CommandSender::Console.into_source(server);
         let _ = self
@@ -1703,7 +1709,25 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gamemode;
 
-        let Some((world, nbt)) = self.load_player_world(&profile.id) else {
+        let loaded = self
+            .load_player_world(&profile.id)
+            .and_then(|(world, nbt)| {
+                let statistics = match &nbt {
+                    Some(_) => None,
+                    None => self
+                        .player_data_storage
+                        .load_statistics(&profile.id)
+                        .inspect_err(|error| {
+                            error!(
+                                "Can't read the statistics of player {}: {error}",
+                                profile.id
+                            );
+                        })
+                        .ok()?,
+                };
+                Some((world, nbt, statistics))
+            });
+        let Some((world, nbt, statistics)) = loaded else {
             client.try_kick(
                 DisconnectReason::UnrecoverableError,
                 &TextComponent::text("The server can't read your data. Please tell its owner."),
@@ -1726,6 +1750,13 @@ impl Server {
             player
                 .joins_at_spawn
                 .store(nbt_data.get_list("Pos").is_none(), Ordering::Relaxed);
+        }
+        if let Some(statistics) = statistics {
+            player
+                .stats
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .read_nbt(&statistics);
         }
 
         // Wrap in Arc after data is loaded
@@ -3073,6 +3104,33 @@ mod worldgen_tests {
 
         first.shutdown().await;
         test_support::server(&folder).await?.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_new_world_never_starts_over_the_rest_of_another()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (file, is_world) in [
+            ("data/minecraft/world_gen_settings.dat", true),
+            ("region/r.0.0.mca", true),
+            ("DIM-1/region/r.0.0.mca", true),
+            ("dimensions/minecraft/overworld/region/r.0.0.mca", true),
+            ("datapacks/pack/pack.mcmeta", false),
+        ] {
+            let folder = tempfile::tempdir()?;
+            let path = folder.path().join(file);
+            std::fs::create_dir_all(folder.path().join("region"))?;
+            std::fs::create_dir_all(path.parent().ok_or("no folder")?)?;
+            std::fs::write(&path, b"cut off")?;
+            let server = crate::entity::ai::test_support::server(&folder).await;
+            assert_eq!(server.is_err(), is_world, "{file}");
+            assert_eq!(std::fs::read(&path)?, b"cut off");
+            let has_level = folder.path().join("level.dat").exists();
+            assert_eq!(has_level, !is_world, "{file}");
+            if let Ok(server) = server {
+                server.shutdown().await;
+            }
+        }
         Ok(())
     }
 

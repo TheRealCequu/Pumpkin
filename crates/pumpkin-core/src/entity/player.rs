@@ -33,7 +33,9 @@ use std::time::{Duration, Instant};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
-use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
+use crate::world::scoreboard::{
+    BedrockScoreboard, Criterion, NameTagVisibility, ScoreChange, Scoreboard,
+};
 use advancement::PlayerAdvancement;
 use arc_swap::ArcSwap;
 use crossbeam::atomic::AtomicCell;
@@ -940,6 +942,8 @@ pub struct Player {
     /// The player's last known experience level.
     pub last_sent_xp: AtomicI32,
     pub last_sent_health: AtomicI32,
+    /// What [`Self::tick_recorded_scores`] saw last, in its order.
+    recorded_scores: [AtomicI32; 6],
     pub last_sent_food: AtomicU8,
     pub last_food_saturation: AtomicBool,
     /// The player's permission level.
@@ -1371,6 +1375,7 @@ impl Player {
             teleport_requests: AtomicU32::new(0),
             last_sent_xp: AtomicI32::new(-1),
             last_sent_health: AtomicI32::new(-1),
+            recorded_scores: [const { AtomicI32::new(i32::MIN) }; 6],
             last_sent_food: AtomicU8::new(0),
             last_food_saturation: AtomicBool::new(true),
             subscribed_debug_sample: AtomicBool::new(false),
@@ -1988,10 +1993,7 @@ impl Player {
             });
         }
 
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment_custom(statistics::CustomStatistic::LeaveGame, 1);
+        self.increment_custom_stat(statistics::CustomStatistic::LeaveGame, 1);
         let world = self.world();
         if world.remove_player(self, true).await.is_none() {
             // A dimension change can detach the player before disconnect.
@@ -4189,25 +4191,29 @@ impl Player {
             }
         }
 
-        // Statistics updates
+        let is_alive = !self.living_entity.dead.load(Ordering::Relaxed)
+            && self.living_entity.health.load() > 0.0;
+        let is_sneaking = self.living_entity.entity.sneaking.load(Ordering::Relaxed);
+        let ticked = [
+            Some(statistics::CustomStatistic::PlayTime),
+            Some(statistics::CustomStatistic::TotalWorldTime),
+            is_alive.then_some(statistics::CustomStatistic::TimeSinceDeath),
+            (!self.is_sleeping()).then_some(statistics::CustomStatistic::TimeSinceRest),
+            is_sneaking.then_some(statistics::CustomStatistic::SneakTime),
+        ];
         {
             let mut stats = self
                 .stats
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            stats.increment_custom(statistics::CustomStatistic::PlayTime, 1);
-            stats.increment_custom(statistics::CustomStatistic::TotalWorldTime, 1);
-            if !self.living_entity.dead.load(Ordering::Relaxed)
-                && self.living_entity.health.load() > 0.0
-            {
-                stats.increment_custom(statistics::CustomStatistic::TimeSinceDeath, 1);
+            for stat in ticked.into_iter().flatten() {
+                stats.increment_custom(stat, 1);
             }
-            if !self.is_sleeping() {
-                stats.increment_custom(statistics::CustomStatistic::TimeSinceRest, 1);
-            }
-            if self.living_entity.entity.sneaking.load(Ordering::Relaxed) {
-                stats.increment_custom(statistics::CustomStatistic::SneakTime, 1);
-            }
+        }
+        for stat in ticked.into_iter().flatten() {
+            let criterion =
+                Criterion::Statistic(statistics::StatisticCategory::Custom, stat as i32);
+            self.score(criterion, ScoreChange::Add(1));
         }
 
         if let Ok(mut xp) = self.experience_pick_up_delay.try_lock().ignore_poison()
@@ -4517,6 +4523,7 @@ impl Player {
         {
             player.respawn_after_death();
         }
+        self.tick_recorded_scores();
         self.tick_raid_omen();
         self.tick_maps(server);
 
@@ -4739,10 +4746,7 @@ impl Player {
     }
 
     pub fn jump(&self) {
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .increment_custom(statistics::CustomStatistic::Jump, 1);
+        self.increment_custom_stat(statistics::CustomStatistic::Jump, 1);
         if self.living_entity.entity.is_sprinting() {
             self.add_exhaustion(0.2);
         } else {
@@ -5293,6 +5297,49 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .increment(category, stat, final_amount);
+        self.score(
+            Criterion::Statistic(category, stat),
+            ScoreChange::Add(final_amount),
+        );
+    }
+
+    /// Counts for the objectives with this criterion.
+    pub(crate) fn score(&self, criterion: Criterion, change: ScoreChange) {
+        let world = self.world();
+        world
+            .scoreboard
+            .score(&world, criterion, &self.gameprofile.name, change);
+    }
+
+    /// Vanilla `ServerPlayer.doTick` with `updateScoreForCriteria`.
+    fn tick_recorded_scores(&self) {
+        let living = &self.living_entity;
+        let armor = living.get_attribute_value(&Attributes::ARMOR).floor();
+        let values = [
+            (
+                Criterion::Health,
+                (living.health.load() + living.get_absorption()).ceil() as i32,
+            ),
+            (Criterion::Food, i32::from(self.hunger_manager.level.load())),
+            (
+                Criterion::Air,
+                self.breath_manager.air_supply.load(Ordering::Relaxed),
+            ),
+            (Criterion::Armor, armor as i32),
+            (
+                Criterion::Experience,
+                self.total_experience.load(Ordering::Relaxed),
+            ),
+            (
+                Criterion::Level,
+                self.experience_level.load(Ordering::Relaxed),
+            ),
+        ];
+        for ((criterion, value), recorded) in values.into_iter().zip(&self.recorded_scores) {
+            if recorded.swap(value, Ordering::Relaxed) != value {
+                self.score(criterion, ScoreChange::Set(value));
+            }
+        }
     }
 
     pub fn set_stat(&self, category: statistics::StatisticCategory, stat: i32, value: i32) {
@@ -5300,6 +5347,10 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .set(category, stat, value);
+        // Vanilla `resetStat`.
+        if value == 0 {
+            self.score(Criterion::Statistic(category, stat), ScoreChange::Set(0));
+        }
     }
 
     pub fn get_stat(&self, category: statistics::StatisticCategory, stat: i32) -> i32 {
@@ -8461,6 +8512,31 @@ impl Player {
         );
         let _exempt = ExemptionScope::enter(Exemption::Items);
         self.world().spawn_entity(item);
+    }
+
+    /// Whether the team of this player lets `other` read how they died.
+    pub(crate) fn may_see_death_message(&self, other: &Self) -> bool {
+        let Some(team) = self.world().scoreboard.player_team(&self.gameprofile.name) else {
+            return true;
+        };
+        let is_member = team.players.contains(&other.gameprofile.name);
+        match team.death_message_visibility {
+            NameTagVisibility::Always => true,
+            NameTagVisibility::Never => false,
+            NameTagVisibility::HideForOtherTeams => {
+                is_member && other.entity_id() != self.entity_id()
+            }
+            NameTagVisibility::HideForOwnTeam => !is_member,
+        }
+    }
+
+    /// Drops what doesn't fit into the inventory, to be picked up at once and in no statistic.
+    pub(crate) fn drop_given_item(&self, item_stack: ItemStack) {
+        let item = self.create_dropped_item(item_stack);
+        item.set_pickup_delay(0);
+        item.set_target(self.gameprofile.id);
+        let _exempt = ExemptionScope::enter(Exemption::Items);
+        self.world().spawn_entity(Arc::new(item));
     }
 
     fn create_dropped_item(&self, item_stack: ItemStack) -> ItemEntity {

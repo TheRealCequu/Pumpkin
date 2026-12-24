@@ -15,6 +15,7 @@ pub mod end;
 pub mod nether;
 pub mod poi;
 
+use nether::CREATE_RADIUS;
 pub(crate) use nether::NewPortal;
 pub use nether::{NetherPortal, PortalSearchResult};
 pub use poi::PortalPoiStorage;
@@ -290,12 +291,14 @@ impl PortalType {
                     return Some(PortalDestination::Ready(transition));
                 }
 
-                let center_chunk = approximate_exit_pos.chunk_position();
-                for dx in -1..=1 {
-                    for dz in -1..=1 {
+                // The frame reaches two blocks further than the search.
+                let reach = CREATE_RADIUS + 2;
+                let chunks = |center: i32| (center - reach) >> 4..=(center + reach) >> 4;
+                for x in chunks(approximate_exit_pos.0.x) {
+                    for z in chunks(approximate_exit_pos.0.z) {
                         dest_world
                             .level
-                            .try_get_or_fetch_chunk(center_chunk.add_raw(dx, dz), |_| ())
+                            .try_get_or_fetch_chunk(Vector2::new(x, z), |_| ())
                             .await?;
                     }
                 }

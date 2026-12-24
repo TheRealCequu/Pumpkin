@@ -4439,3 +4439,29 @@ async fn forced_chunks_are_saved_one_save_after_the_other() -> Result<(), Box<dy
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_new_portal_stands_on_open_ground() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::ai::test_support;
+    use crate::world::portal::nether::NetherPortal;
+    use pumpkin_data::{Block, block_properties::HorizontalAxis, dimension::Dimension};
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_world::world::BlockFlags;
+
+    let folder = tempfile::tempdir()?;
+    let server = test_support::server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    force_test_chunk(&world);
+    for x in 5..=8 {
+        for z in 5..=7 {
+            let floor = BlockPos::new(x, 80, z);
+            world.set_block_state(&floor, Block::STONE.default_state.id, BlockFlags::empty());
+        }
+    }
+    let near = BlockPos::new(8, 90, 8);
+    let place = NetherPortal::find_safe_location(&world, near, HorizontalAxis::X);
+    assert_eq!(place.lower_corner, BlockPos::new(6, 81, 6));
+    assert!(!place.is_fallback);
+    server.shutdown().await;
+    Ok(())
+}
