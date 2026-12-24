@@ -22,10 +22,9 @@ use crate::entity::{
     mob::{Mob, MobEntity, spawn::SpawnGroupData},
     passive::animal::{Animal, get_mixed_color},
     player::Player,
-    shearable::{Shearable, shear_by_player},
+    shearable::{Shearable, shear_by_player, shearing_loot},
 };
 use crate::world::World;
-use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::dye_color::DyeColor;
@@ -185,7 +184,16 @@ impl SheepEntity {
 }
 
 impl Shearable for SheepEntity {
-    fn shear(&self, category: SoundCategory, tool: &ItemStack) -> bool {
+    fn shearing_drops(&self, tool: &ItemStack) -> Vec<ItemStack> {
+        let color = DyeColor::from(self.get_color());
+        shearing_loot(
+            self,
+            &format!("minecraft:shearing/sheep/{}", color.name()),
+            tool,
+        )
+    }
+
+    fn shear(&self, category: SoundCategory, drops: Vec<ItemStack>) -> bool {
         // Claim the wool first so two shears landing at once drop it only once.
         if self
             .color_and_sheared
@@ -199,32 +207,20 @@ impl Shearable for SheepEntity {
         let world = entity.world.load();
         let pos = entity.pos.load();
         world.play_sound(Sound::EntitySheepShear, category, &pos);
-        let color = DyeColor::from(self.get_color());
-        if let Some(table) =
-            world.get_loot_table(&format!("minecraft:shearing/sheep/{}", color.name()))
-        {
-            let params = LootContextParameters {
-                world: Some(&world),
-                position: Some(pos),
-                this_entity: Some(self),
-                tool: Some(tool.clone()),
-                ..Default::default()
-            };
-            let mut rng = self.get_random();
-            for stack in generate_loot_from_handle(&table, rng.random(), &params) {
-                for _ in 0..stack.item_count {
-                    let item_entity = ItemEntity::new(
-                        Entity::new(world.clone(), pos.add_raw(0.0, 1.0, 0.0), &EntityType::ITEM),
-                        stack.copy_with_count(1),
-                    );
-                    let velocity = &item_entity.get_entity().velocity;
-                    velocity.store(velocity.load().add_raw(
-                        f64::from((rng.random::<f32>() - rng.random::<f32>()) * 0.1),
-                        f64::from(rng.random::<f32>() * 0.05),
-                        f64::from((rng.random::<f32>() - rng.random::<f32>()) * 0.1),
-                    ));
-                    world.spawn_entity(Arc::new(item_entity));
-                }
+        let mut rng = self.get_random();
+        for stack in drops {
+            for _ in 0..stack.item_count {
+                let item_entity = ItemEntity::new(
+                    Entity::new(world.clone(), pos.add_raw(0.0, 1.0, 0.0), &EntityType::ITEM),
+                    stack.copy_with_count(1),
+                );
+                let velocity = &item_entity.get_entity().velocity;
+                velocity.store(velocity.load().add_raw(
+                    f64::from((rng.random::<f32>() - rng.random::<f32>()) * 0.1),
+                    f64::from(rng.random::<f32>() * 0.05),
+                    f64::from((rng.random::<f32>() - rng.random::<f32>()) * 0.1),
+                ));
+                world.spawn_entity(Arc::new(item_entity));
             }
         }
         self.set_sheared(true);

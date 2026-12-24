@@ -10,6 +10,7 @@ use super::door_interact::DoorInteractGoal;
 use super::{Controls, Goal};
 use crate::block::blocks::doors::DoorBlock;
 use crate::entity::mob::Mob;
+use crate::plugin::api::events::entity::entity_break_door::EntityBreakDoorEvent;
 
 const DEFAULT_DOOR_BREAK_TIME: i32 = 240;
 
@@ -145,20 +146,14 @@ impl Goal for BreakDoorGoal {
         if self.break_time == self.get_door_break_time()
             && self.is_valid_difficulty(level_info.difficulty)
         {
-            let (_, block_state_id) =
-                world.get_block_and_state_id(&self.door_interact_goal.door_pos);
             let door_pos = self.door_interact_goal.door_pos;
-            let mut event =
-                crate::plugin::api::events::entity::entity_break_door::EntityBreakDoorEvent::new(
-                    mob.get_entity().entity_id,
-                    door_pos,
-                );
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
-                    return;
-                }
+            if world.cancelled_by_plugin(|| {
+                EntityBreakDoorEvent::new(mob.get_entity().entity_id, door_pos)
+            }) {
+                self.start(mob);
+                return;
             }
+            let block_state_id = world.get_block_state_id(&door_pos);
             world.set_block_state(&door_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
             world.sync_world_event(
                 WorldEvent::SoundZombieDoorCrash,

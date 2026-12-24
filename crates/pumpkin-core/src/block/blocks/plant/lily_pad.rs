@@ -13,11 +13,11 @@ pub struct LilyPadBlock;
 
 impl BlockBehaviour for LilyPadBlock {
     fn on_entity_collision(&self, args: OnEntityCollisionArgs<'_>) {
-        if args
-            .entity
-            .get_entity()
-            .entity_type
-            .has_tag(&tag::EntityType::MINECRAFT_BOAT)
+        let entity = args.entity.get_entity();
+        if entity.entity_type.has_tag(&tag::EntityType::MINECRAFT_BOAT)
+            && args
+                .world
+                .entity_may_break_block(entity, args.position, false)
         {
             args.world
                 .break_block(args.position, None, BlockFlags::NOTIFY_ALL);

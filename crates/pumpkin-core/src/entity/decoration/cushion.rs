@@ -259,13 +259,16 @@ impl EntityBase for CushionEntity {
             return false;
         };
 
-        world.play_sound(
-            Sound::EntityCushionSit,
-            SoundCategory::Blocks,
-            &self.entity.pos.load(),
-        );
-        self.entity
-            .add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
+        if self
+            .entity
+            .add_passenger(vehicle, passenger as Arc<dyn EntityBase>)
+        {
+            world.play_sound(
+                Sound::EntityCushionSit,
+                SoundCategory::Blocks,
+                &self.entity.pos.load(),
+            );
+        }
         true
     }
 
@@ -275,11 +278,21 @@ impl EntityBase for CushionEntity {
         _amount: f32,
         damage_type: DamageType,
         _position: Option<Vector3<f64>>,
-        _source: Option<&dyn EntityBase>,
+        source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) -> bool {
         if self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
+        }
+        if !self.entity.world.load().may_break_hanging(
+            self,
+            super::break_cause(&damage_type, source),
+            Some(damage_type),
+            source,
+            cause,
+        ) || self.entity.is_removed()
+        {
+            return true;
         }
         self.drop_and_remove(cause);
         true

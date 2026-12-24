@@ -242,6 +242,8 @@ pub struct BonemealArgs<'a> {
     pub block: &'a Block,
     pub position: &'a BlockPos,
     pub state_id: BlockStateId,
+    /// Who uses the bone meal, if it is a player.
+    pub player: Option<&'a Player>,
 }
 
 pub struct NormalUseArgs<'a> {

@@ -55,6 +55,14 @@ final class StationProbe implements Listener {
             }
             return true;
         });
+        // station-put PLAYER SLOT ITEM COUNT [SLOT ITEM COUNT...], into the open menu
+        actions.put("station-put", call -> {
+            for (int word = 1; call.has(word); word += 3) {
+                call.player(0).getOpenInventory().getTopInventory().setItem(call.number(word),
+                    new ItemStack(Material.matchMaterial(call.word(word + 1)), call.number(word + 2)));
+            }
+            return true;
+        });
         // station-enchantments PLAYER SLOT, of the open menu
         actions.put("station-enchantments", call -> {
             Map<String, Integer> enchantments = new TreeMap<>();

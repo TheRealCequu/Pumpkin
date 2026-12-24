@@ -67,7 +67,9 @@ impl<const CALIBRATED: bool> Sensor<CALIBRATED> {
     }
 
     pub(crate) fn step(&self, world: &World, entity: &dyn EntityBase) {
-        if self.accepts(world, GameEvent::Step, self.position) {
+        if self.accepts(world, GameEvent::Step, self.position)
+            && world.may_trigger_block(entity, &self.position)
+        {
             let context = GameEventContext::new(Some(entity), None);
             self.schedule(
                 world,
@@ -1349,7 +1351,7 @@ mod tests {
             [
                 (false, Block::AIR.id, 0, None),
                 (false, Block::AIR.id, 0, None),
-                // Cancelled: the old block comes back, whatever the listener has put there.
+                // What the listener of a refused event put there goes with the block.
                 (false, Block::AIR.id, 0, None),
                 (
                     true,

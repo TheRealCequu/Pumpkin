@@ -6,6 +6,7 @@ use crate::plugin::api::events::entity::{
     entity_death::PlayerDeathEvent, food_level_change::FoodLevelChangeEvent,
 };
 use crate::world::entities::entity_limits::{Exemption, ExemptionScope};
+use crate::world::entity_consent;
 use crate::world::portal::TeleportTransition;
 pub mod advancement;
 pub mod client_move;
@@ -41,6 +42,8 @@ use crossbeam::queue::SegQueue;
 use held_calls::{HeldCalls, call_or_hold, count_held_levels, held_levels, is_held};
 type PendingKills = SegQueue<advancement::trigger::AdvancementTrigger>;
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::item::Item;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_inventory::Inventory;
 use pumpkin_inventory::player::ender_chest_inventory::EnderChestInventory;
 use pumpkin_protocol::RawPacket;
@@ -356,10 +359,10 @@ use pumpkin_protocol::java::client::play::{
     COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor, CParticle, CPlayServerLinks,
     CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition, CPlayerSpawnPosition, CRespawn,
     CSetCamera, CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
-    CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound,
-    CSubtitle, CSystemChatMessage, CTabList, CTitleAnimation, CTitleText, CUnloadChunk,
-    CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags, PlayerSpawnData,
-    PreviousMessage, Statistic,
+    CSetEntityLink, CSetEntityMetadata, CSetExperience, CSetHealth, CSetPlayerInventory,
+    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
+    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
+    PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -963,6 +966,8 @@ pub struct Player {
     pub experience_progress: AtomicCell<f32>,
     /// The player's total experience points.
     pub experience_points: AtomicI32,
+    /// Vanilla `totalExperience`: all points since the last death. Levels don't change it.
+    pub total_experience: AtomicI32,
     pub item_cooldowns: std::sync::Mutex<HashMap<String, ItemCooldown>>,
     pub experience_pick_up_delay: Mutex<u32>,
     pub chunk_sender: Mutex<crate::net::ChunkSender>,
@@ -978,6 +983,10 @@ pub struct Player {
     pub(crate) last_use_on: std::sync::Mutex<Option<UsedOnBlock>>,
     /// What a dead player has after the respawn. Nothing if they died before this session.
     pub(crate) after_death: AtomicCell<Option<AfterDeath>>,
+    /// Plugins may still save the player, whose client must not hear of the death before.
+    pub(crate) death_undecided: AtomicBool,
+    /// A plugin wants the dead player back. The next tick does it, the death may still be going on.
+    pub respawn_requested: AtomicBool,
     /// What the player file has under [`PLAYED`].
     played: std::sync::Mutex<NbtCompound>,
     /// When the player first came here, in milliseconds since 1970.
@@ -1353,6 +1362,7 @@ impl Player {
             experience_level: AtomicI32::new(0),
             experience_progress: AtomicCell::new(0.0),
             experience_points: AtomicI32::new(0),
+            total_experience: AtomicI32::new(0),
             item_cooldowns: std::sync::Mutex::new(HashMap::new()),
             chunk_sender: Mutex::new(crate::net::ChunkSender::new()),
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
@@ -1368,6 +1378,8 @@ impl Player {
             joins_at_spawn: AtomicBool::new(false),
             last_use_on: std::sync::Mutex::new(None),
             after_death: AtomicCell::new(None),
+            death_undecided: AtomicBool::new(false),
+            respawn_requested: AtomicBool::new(false),
             played: std::sync::Mutex::default(),
             first_played: AtomicI64::new(now_millis()),
             last_played: AtomicI64::new(0),
@@ -2108,9 +2120,18 @@ impl Player {
     }
 
     /// Hitting a fireball or wind charge sends it where the player looks.
-    fn deflect_projectile(&self, victim: &dyn EntityBase) -> bool {
+    fn deflect_projectile(&self, victim: &dyn EntityBase, amount: f32) -> bool {
         if !crate::entity::projectile::is_redirectable(victim.get_entity())
             || victim.get_projectile_owner().is_none()
+            || (entity_consent::Hit {
+                amount,
+                damage_type: DamageType::PLAYER_ATTACK,
+                position: None,
+                source: Some(self),
+                cause: Some(self),
+            })
+            .on(victim.get_entity(), false)
+            .is_none()
             || !crate::entity::projectile_deflection::deflect(
                 victim,
                 crate::entity::projectile_deflection::ProjectileDeflection::AimDeflect,
@@ -2136,6 +2157,9 @@ impl Player {
         let Some(server) = world.server.upgrade() else {
             return;
         };
+        if victim.skip_attack_interaction(self) {
+            return;
+        }
         let victim_entity = victim.get_entity();
         let attacker_entity = &self.living_entity.entity;
         let config = &server.advanced_config.pvp;
@@ -2228,7 +2252,7 @@ impl Player {
         };
         self.last_attacked_ticks.store(0, Ordering::Relaxed);
 
-        if self.deflect_projectile(victim.as_ref()) {
+        if self.deflect_projectile(victim.as_ref(), base_damage as f32) {
             return;
         }
 
@@ -2402,11 +2426,14 @@ impl Player {
             } else {
                 let strength = knockback_strength / 2.0;
                 let yaw = attacker_entity.yaw.load().to_radians();
-                victim_entity.add_velocity(Vector3::new(
+                let push = Vector3::new(
                     -f64::from(pumpkin_util::math::sin(yaw)) * strength,
                     0.1,
                     f64::from(pumpkin_util::math::cos(yaw)) * strength,
-                ));
+                );
+                if let Some(push) = victim_entity.may_be_pushed(push, attacker_entity) {
+                    victim_entity.add_velocity(push);
+                }
                 let velocity = attacker_entity.velocity.load();
                 attacker_entity
                     .velocity
@@ -2575,6 +2602,56 @@ impl Player {
             stack.clear();
         }
         Some(stack)
+    }
+
+    /// Tells the client again who holds the leash of `entity`.
+    pub(crate) fn send_leash_of(&self, entity: &Entity) {
+        let holder = entity
+            .get_leash_holder()
+            .map_or(-1, |holder| holder.get_entity().entity_id);
+        self.try_send_client_packet(&CSetEntityLink::new(entity.entity_id, holder, true));
+    }
+
+    /// Corrects what the client believes after an interaction with `target` that a plugin refused.
+    pub(crate) fn undo_interaction(self: &Arc<Self>, target: &dyn EntityBase, item: &ItemStack) {
+        self.resync_container();
+        let entity = target.get_entity();
+        let buckets = [&Item::WATER_BUCKET, &Item::BUCKET];
+        let bucketable = target
+            .get_mob()
+            .is_some_and(|mob| mob.as_bucketable().is_some());
+        if bucketable && buckets.contains(&item.item) {
+            // The client has removed the entity already.
+            if let Some(tracked) = self
+                .world()
+                .entity_tracker
+                .get_tracked_entity(entity.entity_id)
+            {
+                tracked.add_pairing(self);
+            }
+            return;
+        }
+        if let Some(metadata) = entity
+            .synched_data
+            .get_non_default_values_for_version(&CURRENT_MC_VERSION)
+        {
+            self.try_send_client_packet(&CSetEntityMetadata::new(
+                entity.entity_id.into(),
+                metadata,
+            ));
+        }
+        if item.item == &Item::LEAD {
+            self.send_leash_of(entity);
+        }
+    }
+
+    /// The hand that uses `stack`, for items that are used without knowing it.
+    pub(crate) fn hand_with(&self, stack: &ItemStack) -> Hand {
+        if self.inventory.held_item().are_equal(stack) {
+            Hand::Right
+        } else {
+            Hand::Left
+        }
     }
 
     pub fn sync_hand_slot(&self, slot_index: usize, stack: ItemStack) {
@@ -4456,6 +4533,11 @@ impl Player {
         // experience handling
         self.tick_experience();
         self.tick_health();
+        if self.respawn_requested.swap(false, Ordering::Relaxed)
+            && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id)
+        {
+            player.respawn_after_death();
+        }
         self.tick_raid_omen();
         self.tick_maps(server);
 
@@ -7494,8 +7576,50 @@ impl Player {
         }
     }
 
+    /// Brings a dead player back, as the button on the death screen does.
+    pub fn respawn_after_death(self: &Arc<Self>) {
+        let Some(respawning) = self.begin_respawn() else {
+            return;
+        };
+        if self.living_entity.health.load() > 0.0 {
+            return;
+        }
+        let player = self.clone();
+        let Some(server) = self.world().server.upgrade() else {
+            return;
+        };
+        let hardcore = server.basic_config.hardcore;
+        self.spawn_task(async move {
+            player.respawn_in_world(respawning).await;
+            if hardcore {
+                player.set_gamemode(GameMode::Spectator);
+            }
+
+            {
+                let screen_handler = player
+                    .current_screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut screen_handler = screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                screen_handler.sync_state();
+            };
+
+            // Restore abilities based on gamemode after respawn
+            {
+                let mut abilities = player
+                    .abilities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                abilities.set_for_gamemode(player.gamemode.load());
+            };
+            player.send_abilities_update();
+        });
+    }
+
     pub fn tick_health(&self) {
-        if !self.has_client_loaded() {
+        if !self.has_client_loaded() || self.death_undecided.load(Ordering::Relaxed) {
             return;
         }
 
@@ -8032,15 +8156,16 @@ impl Player {
         // Reset air supply & drowning ticks on death
         self.breath_manager.reset(self);
 
-        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
-            self.set_client_loaded(false);
-        }
         if death.show_message {
             self.send_combat_death(&death.death_message);
         } else {
             self.send_combat_death(&TextComponent::empty());
         }
+        // A client that is not loaded gets no health.
         self.send_health();
+        if matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
+            self.set_client_loaded(false);
+        }
         self.send_bedrock_respawn_state(RespawnState::SearchingForSpawn);
     }
 
@@ -8920,6 +9045,9 @@ impl Player {
 
     /// Add experience points to the player.
     pub fn add_experience_points(self: &Arc<Self>, mut added_points: i32) {
+        if added_points == 0 {
+            return;
+        }
         let server = self.world().server.upgrade();
         if let Some(server) = server {
             let mut event = PlayerExpChangeEvent::new(self.clone(), added_points);
@@ -8934,6 +9062,9 @@ impl Player {
         let current_level = self.experience_level.load(Ordering::Relaxed);
         let current_points = self.experience_points.load(Ordering::Relaxed);
 
+        let total = self.total_experience.load(Ordering::Relaxed);
+        self.total_experience
+            .store(total.saturating_add(added_points).max(0), Ordering::Relaxed);
         let (new_level, new_points) =
             experience::add_points_to_level(current_level, current_points, added_points);
         let progress = experience::progress_in_level(new_points, new_level);
@@ -9115,9 +9246,10 @@ impl Player {
                     reason,
                 );
             server.plugin_manager.fire_blocking(&server, event);
-            self.closing_screen.store(0, Ordering::Relaxed);
+            // An opened screen takes the address away, even if it is this one again.
+            let is_opened = self.closing_screen.swap(0, Ordering::Relaxed) != address;
             // A listener has closed this one already, and may have opened another.
-            if !self.is_current_screen(&current_screen_handler) {
+            if is_opened || !self.is_current_screen(&current_screen_handler) {
                 return;
             }
         }
@@ -9176,7 +9308,7 @@ impl Player {
         }
     }
 
-    fn is_current_screen(&self, screen_handler: &SharedScreenHandler) -> bool {
+    pub(crate) fn is_current_screen(&self, screen_handler: &SharedScreenHandler) -> bool {
         Arc::ptr_eq(
             screen_handler,
             &self
@@ -9220,6 +9352,7 @@ impl Player {
 
         // Plugins can open the same menu more than once.
         screen_handler.get_behaviour_mut().is_closed = false;
+        self.closing_screen.store(0, Ordering::Relaxed);
         screen_handler.add_listener(self.screen_handler_listener.clone());
         screen_handler.update_sync_handler(self.screen_handler_sync_handler.clone());
     }
@@ -9546,7 +9679,7 @@ impl Player {
         self.open_container_pos.store(None);
     }
 
-    fn resync_container(&self) {
+    pub(crate) fn resync_container(&self) {
         let screen_handler = self
             .current_screen_handler
             .lock()
@@ -9898,7 +10031,8 @@ impl Player {
                 mode == SlotActionType::QuickMove || mode == SlotActionType::Throw && button == 1
             })
             .map(|slot| screen_handler.get_behaviour().slots[slot].get_cloned_stack());
-        screen_handler.get_behaviour_mut().asks_for_results = result_slot.is_some();
+        screen_handler.get_behaviour_mut().asks_for_results =
+            result_slot.is_some_and(|result| usize::try_from(slot) == Ok(result));
         let version = screen_handler.get_behaviour().result.version();
 
         screen_handler.disable_sync();
@@ -9965,7 +10099,7 @@ impl Player {
         }
     }
 
-    fn has_result_listeners(&self) -> bool {
+    pub(crate) fn has_result_listeners(&self) -> bool {
         self.world()
             .server
             .upgrade()
@@ -10931,11 +11065,9 @@ impl EntityBase for Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .write_nbt(nbt);
 
-        let total_exp = experience::points_to_level(self.experience_level.load(Ordering::Relaxed))
-            .saturating_add(self.experience_points.load(Ordering::Relaxed));
         nbt.put_float("XpP", self.experience_progress.load());
         nbt.put_int("XpLevel", self.experience_level.load(Ordering::Relaxed));
-        nbt.put_int("XpTotal", total_exp);
+        nbt.put_int("XpTotal", self.total_experience.load(Ordering::Relaxed));
         nbt.put_int("XpSeed", self.enchantment_seed.load(Ordering::Relaxed));
         nbt.put_int("Score", self.score.load(Ordering::Relaxed));
         nbt.put_short("SleepTimer", self.sleeping_since.load().unwrap_or(0) as i16);
@@ -11078,6 +11210,7 @@ impl EntityBase for Player {
         let xp_p = nbt.get_float("XpP").unwrap_or(0.0);
         let xp_level = nbt.get_int("XpLevel");
         let total_exp = nbt.get_int("XpTotal").unwrap_or(0);
+        self.total_experience.store(total_exp, Ordering::Relaxed);
 
         if let Some(level) = xp_level {
             self.experience_level.store(level, Ordering::Relaxed);

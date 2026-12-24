@@ -583,7 +583,11 @@ async fn a_menu_stays_open_that_a_listener_opens_while_another_closes() -> TestR
         Arc::new(Mutex::new(table))
     };
     let (first, second) = (menu(1), menu(2));
-    let next = Arc::new(Mutex::new(vec![first.clone(), second.clone()]));
+    let next = Arc::new(Mutex::new(vec![
+        first.clone(),
+        first.clone(),
+        second.clone(),
+    ]));
     listen(&server, {
         let (player, next) = (player.clone(), next.clone());
         move |_: &mut InventoryCloseEvent| {
@@ -595,8 +599,8 @@ async fn a_menu_stays_open_that_a_listener_opens_while_another_closes() -> TestR
     });
     player.open_handled_screen_direct(first.clone(), &TextComponent::text("Menu"));
 
-    // The first menu comes back after the second one.
-    for open in [second, first] {
+    // The first menu comes back after the second one, and after itself.
+    for open in [second, first.clone(), first] {
         player.close_handled_screen();
         let current = player.current_screen_handler.lock().unwrap().clone();
         assert!(Arc::ptr_eq(&current, &open));

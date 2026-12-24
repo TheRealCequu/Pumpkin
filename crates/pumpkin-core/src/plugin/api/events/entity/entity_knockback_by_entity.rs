@@ -1,3 +1,4 @@
+use super::entity_knockback::KnockbackCause;
 use pumpkin_macros::{Event, cancellable};
 
 /// An event that occurs when an entity is knocked back by another entity.
@@ -10,6 +11,8 @@ pub struct EntityKnockbackByEntityEvent {
     pub hit_by_id: i32,
     /// Knockback force.
     pub force: f64,
+    /// Why the entity is knocked back.
+    pub cause: KnockbackCause,
     /// X velocity change.
     pub x: f64,
     /// Y velocity change.
@@ -25,6 +28,7 @@ impl EntityKnockbackByEntityEvent {
             entity_id,
             hit_by_id,
             force,
+            cause: KnockbackCause::EntityAttack,
             x,
             y,
             z,

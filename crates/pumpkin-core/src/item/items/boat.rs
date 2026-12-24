@@ -5,6 +5,7 @@ use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::entity::vehicle::boat::BoatEntity;
 use crate::item::{ItemBehaviour, ItemMetadata};
+use pumpkin_data::HorizontalFacingExt;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
@@ -180,7 +181,17 @@ impl ItemBehaviour for BoatItem {
             boat_entity.as_ref(),
             Some(player),
         );
-        if !world.spawn_entity(boat_entity) {
+        if !world.may_place_entity(
+            boat_entity.clone(),
+            player,
+            hit.block_pos,
+            player
+                .get_entity()
+                .get_horizontal_facing()
+                .to_block_direction(),
+            hand,
+        ) || !world.spawn_entity(boat_entity)
+        {
             return;
         }
         world.emit_game_event(GameEvent::EntityPlace.name(), hit_vec);
